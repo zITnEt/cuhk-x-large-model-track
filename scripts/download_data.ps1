@@ -20,7 +20,8 @@ $SourceRoot = Join-Path $DataRoot ("source\" + $Source.ToLowerInvariant())
 $RawTraining = Join-Path $DataRoot 'raw\Training'
 $RawTesting = Join-Path $DataRoot 'raw\Testing'
 $MediaRoot = Join-Path $DataRoot 'media'
-New-Item -ItemType Directory -Force -Path $SourceRoot,$RawTraining,$RawTesting,$MediaRoot | Out-Null
+$SensorRoot = Join-Path $DataRoot 'sensors'
+New-Item -ItemType Directory -Force -Path $SourceRoot,$RawTraining,$RawTesting,$MediaRoot,$SensorRoot | Out-Null
 
 if ($Source -eq 'GoogleDrive') {
     # Per-file downloads prevent a quota-limited archive from blocking the small CSVs.
@@ -53,7 +54,8 @@ else {
     if (-not $SkipMedia) {
         $Includes += @(
             'Large-Model-Track/Training/data/*.zip',
-            'Large-Model-Track/Testing/data/*.zip'
+            'Large-Model-Track/Testing/data/*.zip',
+            'Large-Model-Track/LMT_(IMU,Radar,Skeleton).zip'
         )
     }
     $Arguments = @(
@@ -75,6 +77,17 @@ function Find-One([string]$Name) {
     return $Matches[0].FullName
 }
 
+function Expand-Zip([string]$Archive, [string]$Destination) {
+    $Tar = Get-Command 'tar.exe' -ErrorAction SilentlyContinue
+    if ($null -ne $Tar) {
+        & $Tar.Source -xf $Archive -C $Destination
+        if ($LASTEXITCODE -ne 0) { throw "Could not extract $Archive with tar.exe" }
+    }
+    else {
+        Expand-Archive -LiteralPath $Archive -DestinationPath $Destination -Force
+    }
+}
+
 Copy-Item -LiteralPath (Find-One 'training_qa.csv') -Destination $RawTraining -Force
 Copy-Item -LiteralPath (Find-One 'test_qa.csv') -Destination $RawTesting -Force
 Copy-Item -LiteralPath (Find-One 'sample_submission.csv') -Destination $RawTesting -Force
@@ -85,8 +98,18 @@ if (-not $SkipMedia -and -not $SkipExtract) {
         $Marker = Join-Path $MediaRoot ('.extracted-' + $ArchiveName)
         if (-not (Test-Path -LiteralPath $Marker)) {
             Write-Host "Extracting $ArchiveName ..."
-            Expand-Archive -LiteralPath $Archive -DestinationPath $MediaRoot -Force
+            Expand-Zip $Archive $MediaRoot
             "source=$Archive`r`nextracted=$(Get-Date -Format o)" | Set-Content -Encoding utf8 $Marker
+        }
+    }
+    $SensorArchiveMatches = @(Get-ChildItem -LiteralPath $SourceRoot -Recurse -File -Filter 'LMT_*.zip')
+    if ($SensorArchiveMatches.Count -gt 0) {
+        $SensorArchive = $SensorArchiveMatches[0].FullName
+        $SensorMarker = Join-Path $SensorRoot '.extracted-LMT-sensors'
+        if (-not (Test-Path -LiteralPath $SensorMarker)) {
+            Write-Host 'Extracting IMU/radar/skeleton archive ...'
+            Expand-Zip $SensorArchive $SensorRoot
+            "source=$SensorArchive`r`nextracted=$(Get-Date -Format o)" | Set-Content -Encoding utf8 $SensorMarker
         }
     }
 }
@@ -98,4 +121,3 @@ if ($Failures.Count -gt 0) {
     throw "Google Drive quota blocked: $($Failures -join ', '). Retry later or use -Source HuggingFace."
 }
 Write-Host "Dataset ready under $DataRoot"
-

@@ -10,6 +10,9 @@ The task is video multiple-choice question answering across HAU (action understa
 - Data storage: `D:\datasets\cuhk-x-large-model-track` (linked as `data\`)
 - Python: managed 3.12 virtual environment in `.venv\`
 - GPU detected during setup: NVIDIA GeForce RTX 4060 Laptop GPU, 8 GB VRAM
+- Dataset: complete (4,087 train questions, 682 test questions, 13,128 videos)
+- Media path coverage: 4,769 / 4,769 question paths resolved
+- Extra modalities: 265,337 IMU/radar/skeleton files extracted
 - Competition deadline: **September 15, 2026**
 
 ## First run
@@ -38,7 +41,7 @@ The Hugging Face mirror is gated. After accepting its access terms and running `
 .\scripts\download_data.ps1 -Source HuggingFace
 ```
 
-Downloads are resumable. The script standardizes the layout under `data\raw`, `data\source`, and `data\media`.
+Downloads are resumable. The script standardizes the layout under `data\raw`, `data\source`, `data\media`, and `data\sensors`.
 If Google Drive temporarily quota-limits the large archives, rerun the same command later or accept the gated Hugging Face mirror and switch sources. To fetch only the CSVs, add `-SkipMedia`.
 
 ## Useful commands
