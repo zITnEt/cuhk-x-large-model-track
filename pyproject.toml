@@ -1,0 +1,45 @@
+[build-system]
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
+
+[project]
+name = "cuhkx-large-model-track"
+version = "0.1.0"
+description = "Reproducible tooling for the CUHK-X Kaggle Large Model Track"
+readme = "README.md"
+requires-python = ">=3.11,<3.13"
+license = { text = "Apache-2.0" }
+dependencies = [
+  "gdown>=5.2,<6",
+  "huggingface-hub>=0.34,<2",
+  "kaggle>=1.7,<2",
+  "numpy>=2.0,<3",
+  "opencv-python-headless>=4.10,<5",
+  "pandas>=2.2,<3",
+  "pillow>=10.4,<13",
+  "python-dotenv>=1.0,<2",
+  "tqdm>=4.66,<5",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3,<10",
+  "ruff>=0.9,<1",
+]
+
+[project.scripts]
+cuhkx = "cuhkx.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/cuhkx"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]

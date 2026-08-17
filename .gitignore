@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+.env
+.idea/
+.vscode/
+
+# Competition data is licensed separately and must not be redistributed.
+data/
+
+# Generated artifacts.
+artifacts/frames/
+artifacts/logs/
+artifacts/submissions/*.csv
+!artifacts/submissions/.gitkeep
+
