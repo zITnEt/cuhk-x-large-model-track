@@ -25,8 +25,10 @@ Push-Location $ProjectRoot
 try {
     python -m uv python install 3.12
     if ($LASTEXITCODE -ne 0) { throw 'uv could not install Python 3.12.' }
-    python -m uv sync --python 3.12 --extra dev
+    python -m uv sync --python 3.12 --extra dev --extra stage2
     if ($LASTEXITCODE -ne 0) { throw 'uv could not synchronize the environment.' }
+    & (Join-Path $PSScriptRoot 'prepare_internvideo2.ps1')
+    if ($LASTEXITCODE -ne 0) { throw 'The InternVideo2 Stage 2 source setup failed.' }
     & (Join-Path $ProjectRoot '.venv\Scripts\python.exe') -m pytest
     if ($LASTEXITCODE -ne 0) { throw 'The unit tests failed.' }
     & (Join-Path $ProjectRoot '.venv\Scripts\python.exe') -m ruff check .

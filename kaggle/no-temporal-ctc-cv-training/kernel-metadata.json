@@ -1,0 +1,16 @@
+{
+  "id": "zafarnematov/cuhkx-limu9-distributed-search",
+  "title": "CUHKX LIMU9 Distributed Search",
+  "code_file": "limu9-training.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_internet": "false",
+  "dataset_sources": [
+    "zafarnematov/cuhkx-limu9-training-assets"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

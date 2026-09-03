@@ -1,0 +1,90 @@
+diff --git a/InternVideo2/multi_modality/demo/utils.py b/InternVideo2/multi_modality/demo/utils.py
+index 54ea192..b740bd4 100644
+--- a/InternVideo2/multi_modality/demo/utils.py
++++ b/InternVideo2/multi_modality/demo/utils.py
+@@ -8,7 +8,6 @@ from torch import nn
+ 
+ from models.backbones.internvideo2 import pretrain_internvideo2_1b_patch14_224
+ from models.backbones.bert.builder import build_bert
+-from models.criterions import get_sim
+ from models.backbones.internvideo2.pos_embed import interpolate_pos_embed_internvideo2_new
+ from models.backbones.bert.tokenization_bert import BertTokenizer
+ 
+diff --git a/InternVideo2/multi_modality/models/__init__.py b/InternVideo2/multi_modality/models/__init__.py
+index 234c694..21333b2 100644
+--- a/InternVideo2/multi_modality/models/__init__.py
++++ b/InternVideo2/multi_modality/models/__init__.py
+@@ -1,11 +1,8 @@
+-from .internvideo2_clip import InternVideo2_CLIP
+-from .internvideo2_clip_small import InternVideo2_CLIP_small
+-from .internvideo2_stage2_visual import InternVideo2_Stage2_visual
+-from .internvideo2_stage2_audiovisual import InternVideo2_Stage2_audiovisual
++"""Minimal package initialisation for the CUHK-X Stage 2 inference wrapper.
+ 
+-__all__ = [
+-    'InternVideo2_CLIP',
+-    'InternVideo2_CLIP_small',
+-    'InternVideo2_Stage2_visual', 
+-    'InternVideo2_Stage2_audiovisual'
+-]
++The upstream package eagerly imports audio and CLIP variants that require optional
++Linux-only CUDA extensions.  The Stage 2 demo imports its concrete modules
++directly, so those eager imports are unnecessary.
++"""
++
++__all__ = []
+diff --git a/InternVideo2/multi_modality/models/backbones/internvideo2/__init__.py b/InternVideo2/multi_modality/models/backbones/internvideo2/__init__.py
+index 8406a29..35b5bc9 100644
+--- a/InternVideo2/multi_modality/models/backbones/internvideo2/__init__.py
++++ b/InternVideo2/multi_modality/models/backbones/internvideo2/__init__.py
+@@ -1,5 +1,8 @@
+-from .internvl_clip_vision import internvl_clip_6b
+-from .internvideo2 import pretrain_internvideo2_1b_patch14_224, pretrain_internvideo2_6b_patch14_224
+-from .internvideo2_clip_vision import InternVideo2
+-from .internvideo2_clip_text import LLaMA, Tokenizer
+-from .mobileclip import TextTransformer, ClipTokenizer
+\ No newline at end of file
++"""Expose only the 1B Stage 2 backbone used by the CUHK-X wrapper.
++
++Other upstream exports require FlashAttention and unrelated CLIP dependencies.
++"""
++
++from .internvideo2 import pretrain_internvideo2_1b_patch14_224
++
++__all__ = ["pretrain_internvideo2_1b_patch14_224"]
+diff --git a/InternVideo2/multi_modality/models/backbones/internvideo2/flash_attention_class.py b/InternVideo2/multi_modality/models/backbones/internvideo2/flash_attention_class.py
+index 04edd18..a4037c9 100644
+--- a/InternVideo2/multi_modality/models/backbones/internvideo2/flash_attention_class.py
++++ b/InternVideo2/multi_modality/models/backbones/internvideo2/flash_attention_class.py
+@@ -3,8 +3,13 @@ import torch.nn as nn
+ 
+ from einops import rearrange
+ 
+-from flash_attn.flash_attn_interface import flash_attn_varlen_qkvpacked_func
+-from flash_attn.bert_padding import unpad_input, pad_input
++try:
++    from flash_attn.flash_attn_interface import flash_attn_varlen_qkvpacked_func
++    from flash_attn.bert_padding import pad_input, unpad_input
++except ImportError:
++    flash_attn_varlen_qkvpacked_func = None
++    pad_input = None
++    unpad_input = None
+ 
+ 
+ class FlashAttention(nn.Module):
+@@ -32,6 +37,8 @@ class FlashAttention(nn.Module):
+                 if unpadded: (nnz, 3, h, d)
+             key_padding_mask: a bool tensor of shape (B, S)
+         """
++        if flash_attn_varlen_qkvpacked_func is None:
++            raise RuntimeError("FlashAttention was requested but is not installed")
+         assert not need_weights
+         assert qkv.dtype in [torch.float16, torch.bfloat16]
+         assert qkv.is_cuda
+@@ -68,4 +75,4 @@ class FlashAttention(nn.Module):
+                 softmax_scale=self.softmax_scale, causal=causal
+             )
+ 
+-        return output, None
+\ No newline at end of file
++        return output, None

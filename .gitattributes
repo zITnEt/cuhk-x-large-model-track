@@ -1,0 +1,3 @@
+# Kaggle experiment manifests verify these runtime sources byte-for-byte.
+# Preserve their original line endings instead of applying Windows autocrlf.
+src/cuhkx/*.py -text

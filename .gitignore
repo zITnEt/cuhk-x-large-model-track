@@ -7,13 +7,21 @@ __pycache__/
 .env
 .idea/
 .vscode/
+third_party/
 
 # Competition data is licensed separately and must not be redistributed.
 data/
 
-# Generated artifacts.
-artifacts/frames/
-artifacts/logs/
-artifacts/submissions/*.csv
+# Generated artifacts. Keep only the empty submissions directory marker in Git;
+# datasets, feature caches, checkpoints, experiment outputs, and predictions can
+# be very large and may contain competition-derived data.
+artifacts/*
+!artifacts/submissions/
+artifacts/submissions/*
 !artifacts/submissions/.gitkeep
 
+# Generated source bundle used for Kaggle uploads.
+/src/cuhkx.zip
+
+# Local scratch file unrelated to the competition workspace.
+/count.py

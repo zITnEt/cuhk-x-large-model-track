@@ -1,0 +1,361 @@
+{
+  "checked_at": "2026-08-30",
+  "scope": "Read-only training-data spot check. First, middle and last sorted unique recording paths per source. Six recordings; not a full data audit.",
+  "summary": {
+    "questions": 4087,
+    "unique_clips": 1333,
+    "subjects": 18,
+    "categories": {
+      "single": 1238,
+      "multi": 809,
+      "emotion": 809,
+      "combination": 790,
+      "sequence": 308,
+      "object_interaction": 133
+    }
+  },
+  "recordings": [
+    {
+      "source": "HAU",
+      "sample_index": 0,
+      "imu": [
+        {
+          "device": "WTC",
+          "samples": 549,
+          "median_hz": 10.64,
+          "span_s": 55.22,
+          "max_gap_s": 0.33
+        },
+        {
+          "device": "WTLA",
+          "samples": 549,
+          "median_hz": 10.87,
+          "span_s": 55.19,
+          "max_gap_s": 0.36
+        },
+        {
+          "device": "WTRA",
+          "samples": 549,
+          "median_hz": 10.53,
+          "span_s": 55.2,
+          "max_gap_s": 0.33
+        },
+        {
+          "device": "WTLL",
+          "samples": 549,
+          "median_hz": 10.99,
+          "span_s": 55.21,
+          "max_gap_s": 0.33
+        },
+        {
+          "device": "WTRL",
+          "samples": 550,
+          "median_hz": 10.99,
+          "span_s": 55.2,
+          "max_gap_s": 0.32
+        }
+      ],
+      "video": [
+        {
+          "modality": "Depth",
+          "seconds": 55.5
+        },
+        {
+          "modality": "Depth_Color",
+          "seconds": 55.5
+        },
+        {
+          "modality": "IR",
+          "seconds": 55.5
+        },
+        {
+          "modality": "Thermal",
+          "seconds": 55.96
+        }
+      ]
+    },
+    {
+      "source": "HAU",
+      "sample_index": 404,
+      "imu": [
+        {
+          "device": "WTC",
+          "samples": 135,
+          "median_hz": 10.31,
+          "span_s": 13.63,
+          "max_gap_s": 0.38
+        },
+        {
+          "device": "WTLA",
+          "samples": 135,
+          "median_hz": 11.49,
+          "span_s": 13.35,
+          "max_gap_s": 0.47
+        },
+        {
+          "device": "WTRA",
+          "samples": 135,
+          "median_hz": 10.99,
+          "span_s": 13.59,
+          "max_gap_s": 0.33
+        },
+        {
+          "device": "WTLL",
+          "samples": 135,
+          "median_hz": 10.42,
+          "span_s": 13.62,
+          "max_gap_s": 0.24
+        },
+        {
+          "device": "WTRL",
+          "samples": 134,
+          "median_hz": 10.64,
+          "span_s": 13.56,
+          "max_gap_s": 0.31
+        }
+      ],
+      "video": [
+        {
+          "modality": "Depth",
+          "seconds": 13.8
+        },
+        {
+          "modality": "Depth_Color",
+          "seconds": 13.8
+        },
+        {
+          "modality": "IR",
+          "seconds": 13.8
+        },
+        {
+          "modality": "Thermal",
+          "seconds": 14.32
+        }
+      ]
+    },
+    {
+      "source": "HAU",
+      "sample_index": 808,
+      "imu": [
+        {
+          "device": "WTC",
+          "samples": 280,
+          "median_hz": 10.99,
+          "span_s": 28.05,
+          "max_gap_s": 0.42
+        },
+        {
+          "device": "WTLA",
+          "samples": 281,
+          "median_hz": 10.75,
+          "span_s": 28.08,
+          "max_gap_s": 0.38
+        },
+        {
+          "device": "WTRA",
+          "samples": 281,
+          "median_hz": 10.75,
+          "span_s": 28.08,
+          "max_gap_s": 0.33
+        },
+        {
+          "device": "WTLL",
+          "samples": 281,
+          "median_hz": 10.87,
+          "span_s": 28.14,
+          "max_gap_s": 0.42
+        },
+        {
+          "device": "WTRL",
+          "samples": 281,
+          "median_hz": 10.81,
+          "span_s": 28.14,
+          "max_gap_s": 0.3
+        }
+      ],
+      "video": [
+        {
+          "modality": "Depth",
+          "seconds": 28.3
+        },
+        {
+          "modality": "Depth_Color",
+          "seconds": 28.3
+        },
+        {
+          "modality": "IR",
+          "seconds": 28.3
+        },
+        {
+          "modality": "Thermal",
+          "seconds": 28
+        }
+      ]
+    },
+    {
+      "source": "HARn",
+      "sample_index": 0,
+      "imu": [
+        {
+          "device": "WTC",
+          "samples": 53,
+          "median_hz": 10.7,
+          "span_s": 5.16,
+          "max_gap_s": 0.33
+        },
+        {
+          "device": "WTLA",
+          "samples": 55,
+          "median_hz": 10.81,
+          "span_s": 5.31,
+          "max_gap_s": 0.33
+        },
+        {
+          "device": "WTRA",
+          "samples": 55,
+          "median_hz": 10.93,
+          "span_s": 5.34,
+          "max_gap_s": 0.27
+        },
+        {
+          "device": "WTLL",
+          "samples": 53,
+          "median_hz": 10.99,
+          "span_s": 5.31,
+          "max_gap_s": 0.33
+        },
+        {
+          "device": "WTRL",
+          "samples": 54,
+          "median_hz": 11.11,
+          "span_s": 5.25,
+          "max_gap_s": 0.21
+        }
+      ],
+      "video": [
+        {
+          "modality": "Depth",
+          "seconds": 5.5
+        },
+        {
+          "modality": "Depth_Color",
+          "seconds": 5.5
+        },
+        {
+          "modality": "IR",
+          "seconds": 5.5
+        }
+      ]
+    },
+    {
+      "source": "HARn",
+      "sample_index": 261,
+      "imu": [
+        {
+          "device": "WTC",
+          "samples": 25,
+          "median_hz": 11.24,
+          "span_s": 2.13,
+          "max_gap_s": 0.36
+        },
+        {
+          "device": "WTLA",
+          "samples": 22,
+          "median_hz": 11.17,
+          "span_s": 2.1,
+          "max_gap_s": 0.21
+        },
+        {
+          "device": "WTRA",
+          "samples": 22,
+          "median_hz": 10.53,
+          "span_s": 2.02,
+          "max_gap_s": 0.15
+        },
+        {
+          "device": "WTLL",
+          "samples": 21,
+          "median_hz": 13.99,
+          "span_s": 1.8,
+          "max_gap_s": 0.33
+        },
+        {
+          "device": "WTRL",
+          "samples": 23,
+          "median_hz": 11.11,
+          "span_s": 2.16,
+          "max_gap_s": 0.19
+        }
+      ],
+      "video": [
+        {
+          "modality": "Depth",
+          "seconds": 2.3
+        },
+        {
+          "modality": "Depth_Color",
+          "seconds": 2.3
+        },
+        {
+          "modality": "IR",
+          "seconds": 2.3
+        }
+      ]
+    },
+    {
+      "source": "HARn",
+      "sample_index": 523,
+      "imu": [
+        {
+          "device": "WTC",
+          "samples": 25,
+          "median_hz": 10.87,
+          "span_s": 2.34,
+          "max_gap_s": 0.24
+        },
+        {
+          "device": "WTLA",
+          "samples": 26,
+          "median_hz": 10.99,
+          "span_s": 2.41,
+          "max_gap_s": 0.21
+        },
+        {
+          "device": "WTRA",
+          "samples": 25,
+          "median_hz": 9.52,
+          "span_s": 2.43,
+          "max_gap_s": 0.33
+        },
+        {
+          "device": "WTLL",
+          "samples": 24,
+          "median_hz": 10.42,
+          "span_s": 2.31,
+          "max_gap_s": 0.21
+        },
+        {
+          "device": "WTRL",
+          "samples": 26,
+          "median_hz": 11.24,
+          "span_s": 2.42,
+          "max_gap_s": 0.2
+        }
+      ],
+      "video": [
+        {
+          "modality": "Depth",
+          "seconds": 2.6
+        },
+        {
+          "modality": "Depth_Color",
+          "seconds": 2.6
+        },
+        {
+          "modality": "IR",
+          "seconds": 2.6
+        }
+      ]
+    }
+  ]
+}

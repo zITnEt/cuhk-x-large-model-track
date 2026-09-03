@@ -1,0 +1,1616 @@
+{
+  "checked_at": "2026-08-30T19:59:31",
+  "scope": "All training recordings inventoried for JSON presence; all frames read from one median-sorted recording per source/subject. Only first person analyzed. Training only; not a dataset-wide pose-quality audit. Quantiles are min/median/max.",
+  "questions": 4087,
+  "unique_recordings": 1333,
+  "subjects": 18,
+  "inventory": {
+    "HAU_recordings": 809,
+    "HAU_with_json": 806,
+    "HARn_recordings": 524,
+    "HARn_with_json": 476
+  },
+  "sample_recordings": 36,
+  "sample_json_files": 4398,
+  "sample_valid_first_poses": 4398,
+  "question_categories": {
+    "single": 1238,
+    "multi": 809,
+    "emotion": 809,
+    "combination": 790,
+    "sequence": 308,
+    "object_interaction": 133
+  },
+  "records": [
+    {
+      "sample_index": 0,
+      "source": "HARn",
+      "json_files": 50,
+      "people_histogram": {
+        "1": 50
+      },
+      "errors": {},
+      "valid_first_poses": 50,
+      "parsed_timestamps": 50,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.036247,
+        0.228261,
+        0.707338
+      ],
+      "h36m_bone_cv_median": 0.23075912582355995,
+      "root_z_min_median_max": [
+        0.189934,
+        0.542806,
+        0.666659
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 4.9,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 50
+    },
+    {
+      "sample_index": 1,
+      "source": "HARn",
+      "json_files": 8,
+      "people_histogram": {
+        "1": 8
+      },
+      "errors": {},
+      "valid_first_poses": 8,
+      "parsed_timestamps": 8,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.037415,
+        0.243483,
+        0.667009
+      ],
+      "h36m_bone_cv_median": 0.13328495883509092,
+      "root_z_min_median_max": [
+        0.324742,
+        0.495739,
+        0.535691
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 0.7,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 8
+    },
+    {
+      "sample_index": 2,
+      "source": "HARn",
+      "json_files": 29,
+      "people_histogram": {
+        "1": 29
+      },
+      "errors": {},
+      "valid_first_poses": 29,
+      "parsed_timestamps": 29,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.056478,
+        0.213622,
+        0.493252
+      ],
+      "h36m_bone_cv_median": 0.237947098706354,
+      "root_z_min_median_max": [
+        0.198945,
+        0.319047,
+        0.559934
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 2.8,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 29
+    },
+    {
+      "sample_index": 3,
+      "source": "HARn",
+      "json_files": 31,
+      "people_histogram": {
+        "1": 31
+      },
+      "errors": {},
+      "valid_first_poses": 31,
+      "parsed_timestamps": 31,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.048465,
+        0.209394,
+        0.381117
+      ],
+      "h36m_bone_cv_median": 0.03953027231221399,
+      "root_z_min_median_max": [
+        0.280959,
+        0.317244,
+        0.332687
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 3.0,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 31
+    },
+    {
+      "sample_index": 4,
+      "source": "HARn",
+      "json_files": 32,
+      "people_histogram": {
+        "1": 32
+      },
+      "errors": {},
+      "valid_first_poses": 32,
+      "parsed_timestamps": 32,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.037576,
+        0.237562,
+        0.3898
+      ],
+      "h36m_bone_cv_median": 0.14409104022810054,
+      "root_z_min_median_max": [
+        0.44171,
+        0.534474,
+        0.664649
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 3.1,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 32
+    },
+    {
+      "sample_index": 5,
+      "source": "HARn",
+      "json_files": 42,
+      "people_histogram": {
+        "1": 42
+      },
+      "errors": {},
+      "valid_first_poses": 42,
+      "parsed_timestamps": 42,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.043011,
+        0.267066,
+        0.666929
+      ],
+      "h36m_bone_cv_median": 0.16351979600401878,
+      "root_z_min_median_max": [
+        0.24956,
+        0.568011,
+        0.688998
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 4.1,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 42
+    },
+    {
+      "sample_index": 6,
+      "source": "HARn",
+      "json_files": 8,
+      "people_histogram": {
+        "1": 8
+      },
+      "errors": {},
+      "valid_first_poses": 8,
+      "parsed_timestamps": 8,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.080802,
+        0.281961,
+        0.753245
+      ],
+      "h36m_bone_cv_median": 0.03411010929753054,
+      "root_z_min_median_max": [
+        0.584936,
+        0.614635,
+        0.628196
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 0.7,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 8
+    },
+    {
+      "sample_index": 7,
+      "source": "HARn",
+      "json_files": 16,
+      "people_histogram": {
+        "1": 16
+      },
+      "errors": {},
+      "valid_first_poses": 16,
+      "parsed_timestamps": 16,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.044017,
+        0.213924,
+        0.412732
+      ],
+      "h36m_bone_cv_median": 0.13980666000343034,
+      "root_z_min_median_max": [
+        0.257624,
+        0.592472,
+        0.672846
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 1.5,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 16
+    },
+    {
+      "sample_index": 8,
+      "source": "HARn",
+      "json_files": 35,
+      "people_histogram": {
+        "1": 35
+      },
+      "errors": {},
+      "valid_first_poses": 35,
+      "parsed_timestamps": 35,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.042034,
+        0.208771,
+        0.345787
+      ],
+      "h36m_bone_cv_median": 0.026519715324934003,
+      "root_z_min_median_max": [
+        0.616605,
+        0.624154,
+        0.632241
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 3.4,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 35
+    },
+    {
+      "sample_index": 9,
+      "source": "HARn",
+      "json_files": 41,
+      "people_histogram": {
+        "1": 41
+      },
+      "errors": {},
+      "valid_first_poses": 41,
+      "parsed_timestamps": 41,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.047709,
+        0.233252,
+        0.431043
+      ],
+      "h36m_bone_cv_median": 0.03649089614791052,
+      "root_z_min_median_max": [
+        0.221857,
+        0.345728,
+        0.351667
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 4.0,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 41
+    },
+    {
+      "sample_index": 10,
+      "source": "HARn",
+      "json_files": 11,
+      "people_histogram": {
+        "1": 11
+      },
+      "errors": {},
+      "valid_first_poses": 11,
+      "parsed_timestamps": 11,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.067587,
+        0.360402,
+        0.710976
+      ],
+      "h36m_bone_cv_median": 0.017621347009492534,
+      "root_z_min_median_max": [
+        0.573443,
+        0.576059,
+        0.579362
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 1.0,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 11
+    },
+    {
+      "sample_index": 11,
+      "source": "HARn",
+      "json_files": 44,
+      "people_histogram": {
+        "1": 44
+      },
+      "errors": {},
+      "valid_first_poses": 44,
+      "parsed_timestamps": 44,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.036997,
+        0.206581,
+        0.598553
+      ],
+      "h36m_bone_cv_median": 0.16043730925373212,
+      "root_z_min_median_max": [
+        0.405597,
+        0.475416,
+        0.655777
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 4.3,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 44
+    },
+    {
+      "sample_index": 12,
+      "source": "HARn",
+      "json_files": 28,
+      "people_histogram": {
+        "1": 28
+      },
+      "errors": {},
+      "valid_first_poses": 28,
+      "parsed_timestamps": 28,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.056761,
+        0.306841,
+        0.550907
+      ],
+      "h36m_bone_cv_median": 0.03819925577165714,
+      "root_z_min_median_max": [
+        0.539183,
+        0.551815,
+        0.60797
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 2.7,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 28
+    },
+    {
+      "sample_index": 13,
+      "source": "HARn",
+      "json_files": 75,
+      "people_histogram": {
+        "1": 75
+      },
+      "errors": {},
+      "valid_first_poses": 75,
+      "parsed_timestamps": 75,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.048427,
+        0.334923,
+        0.561675
+      ],
+      "h36m_bone_cv_median": 0.07983863954505185,
+      "root_z_min_median_max": [
+        0.577516,
+        0.613669,
+        0.741238
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 7.4,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 75
+    },
+    {
+      "sample_index": 14,
+      "source": "HARn",
+      "json_files": 6,
+      "people_histogram": {
+        "1": 6
+      },
+      "errors": {},
+      "valid_first_poses": 6,
+      "parsed_timestamps": 6,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.096461,
+        0.301398,
+        0.697385
+      ],
+      "h36m_bone_cv_median": 0.11156881606944508,
+      "root_z_min_median_max": [
+        0.270521,
+        0.330668,
+        0.332271
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 0.5,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 6
+    },
+    {
+      "sample_index": 15,
+      "source": "HARn",
+      "json_files": 12,
+      "people_histogram": {
+        "1": 12
+      },
+      "errors": {},
+      "valid_first_poses": 12,
+      "parsed_timestamps": 12,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.046106,
+        0.259897,
+        0.474104
+      ],
+      "h36m_bone_cv_median": 0.11218381643635467,
+      "root_z_min_median_max": [
+        0.465307,
+        0.53737,
+        0.583803
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 1.1,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 12
+    },
+    {
+      "sample_index": 16,
+      "source": "HARn",
+      "json_files": 40,
+      "people_histogram": {
+        "1": 40
+      },
+      "errors": {},
+      "valid_first_poses": 40,
+      "parsed_timestamps": 40,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.062347,
+        0.254116,
+        0.524155
+      ],
+      "h36m_bone_cv_median": 0.041345590005455006,
+      "root_z_min_median_max": [
+        0.371516,
+        0.38894,
+        0.458558
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 3.9,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 40
+    },
+    {
+      "sample_index": 17,
+      "source": "HARn",
+      "json_files": 18,
+      "people_histogram": {
+        "1": 18
+      },
+      "errors": {},
+      "valid_first_poses": 18,
+      "parsed_timestamps": 18,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.05348,
+        0.225695,
+        0.653308
+      ],
+      "h36m_bone_cv_median": 0.2704919430957916,
+      "root_z_min_median_max": [
+        0.310602,
+        0.422122,
+        0.505616
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 1.7,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 18
+    },
+    {
+      "sample_index": 18,
+      "source": "HAU",
+      "json_files": 623,
+      "people_histogram": {
+        "1": 623
+      },
+      "errors": {},
+      "valid_first_poses": 623,
+      "parsed_timestamps": 623,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.018684,
+        0.255808,
+        0.868467
+      ],
+      "h36m_bone_cv_median": 0.30851634431573993,
+      "root_z_min_median_max": [
+        0.186909,
+        0.597349,
+        0.749358
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 62.2,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 623
+    },
+    {
+      "sample_index": 19,
+      "source": "HAU",
+      "json_files": 352,
+      "people_histogram": {
+        "1": 352
+      },
+      "errors": {},
+      "valid_first_poses": 352,
+      "parsed_timestamps": 352,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.022198,
+        0.287211,
+        0.896985
+      ],
+      "h36m_bone_cv_median": 0.2119305374540621,
+      "root_z_min_median_max": [
+        0.375106,
+        0.644027,
+        0.708861
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 35.1,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 352
+    },
+    {
+      "sample_index": 20,
+      "source": "HAU",
+      "json_files": 172,
+      "people_histogram": {
+        "1": 170,
+        "2": 2
+      },
+      "errors": {},
+      "valid_first_poses": 172,
+      "parsed_timestamps": 172,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.040506,
+        0.315111,
+        0.563996
+      ],
+      "h36m_bone_cv_median": 0.1530357586271576,
+      "root_z_min_median_max": [
+        0.456546,
+        0.598492,
+        0.660098
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 17.1,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 172
+    },
+    {
+      "sample_index": 21,
+      "source": "HAU",
+      "json_files": 306,
+      "people_histogram": {
+        "2": 10,
+        "1": 296
+      },
+      "errors": {},
+      "valid_first_poses": 306,
+      "parsed_timestamps": 306,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.020376,
+        0.320432,
+        1.07641
+      ],
+      "h36m_bone_cv_median": 0.2802449281627015,
+      "root_z_min_median_max": [
+        0.176113,
+        0.60455,
+        0.849526
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 30.5,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 306
+    },
+    {
+      "sample_index": 22,
+      "source": "HAU",
+      "json_files": 92,
+      "people_histogram": {
+        "1": 92
+      },
+      "errors": {},
+      "valid_first_poses": 92,
+      "parsed_timestamps": 92,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.014386,
+        0.233594,
+        2.026127
+      ],
+      "h36m_bone_cv_median": 0.8623735189480303,
+      "root_z_min_median_max": [
+        0.224834,
+        0.58472,
+        1.513324
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 9.1,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 92
+    },
+    {
+      "sample_index": 23,
+      "source": "HAU",
+      "json_files": 177,
+      "people_histogram": {
+        "1": 177
+      },
+      "errors": {},
+      "valid_first_poses": 177,
+      "parsed_timestamps": 177,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.019988,
+        0.188906,
+        0.484782
+      ],
+      "h36m_bone_cv_median": 0.1287657938338659,
+      "root_z_min_median_max": [
+        0.205738,
+        0.266196,
+        0.372005
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 17.6,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 177
+    },
+    {
+      "sample_index": 24,
+      "source": "HAU",
+      "json_files": 165,
+      "people_histogram": {
+        "1": 165
+      },
+      "errors": {},
+      "valid_first_poses": 165,
+      "parsed_timestamps": 165,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.018309,
+        0.222485,
+        0.617936
+      ],
+      "h36m_bone_cv_median": 0.26096517005997366,
+      "root_z_min_median_max": [
+        0.209871,
+        0.347552,
+        0.878284
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 16.4,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 165
+    },
+    {
+      "sample_index": 25,
+      "source": "HAU",
+      "json_files": 123,
+      "people_histogram": {
+        "1": 123
+      },
+      "errors": {},
+      "valid_first_poses": 123,
+      "parsed_timestamps": 123,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.018604,
+        0.197443,
+        0.41181
+      ],
+      "h36m_bone_cv_median": 0.08719372990040798,
+      "root_z_min_median_max": [
+        0.214326,
+        0.282433,
+        0.36628
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 12.2,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 123
+    },
+    {
+      "sample_index": 26,
+      "source": "HAU",
+      "json_files": 32,
+      "people_histogram": {
+        "1": 31,
+        "2": 1
+      },
+      "errors": {},
+      "valid_first_poses": 32,
+      "parsed_timestamps": 32,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.017225,
+        0.216649,
+        0.615989
+      ],
+      "h36m_bone_cv_median": 0.18635975836975427,
+      "root_z_min_median_max": [
+        0.118923,
+        0.37279,
+        0.413668
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 3.1,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 32
+    },
+    {
+      "sample_index": 27,
+      "source": "HAU",
+      "json_files": 45,
+      "people_histogram": {
+        "1": 45
+      },
+      "errors": {},
+      "valid_first_poses": 45,
+      "parsed_timestamps": 45,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.03158,
+        0.235981,
+        0.40249
+      ],
+      "h36m_bone_cv_median": 0.1937355286321697,
+      "root_z_min_median_max": [
+        0.09921,
+        0.352615,
+        0.378957
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 4.4,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 45
+    },
+    {
+      "sample_index": 28,
+      "source": "HAU",
+      "json_files": 73,
+      "people_histogram": {
+        "1": 72,
+        "2": 1
+      },
+      "errors": {},
+      "valid_first_poses": 73,
+      "parsed_timestamps": 73,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.016695,
+        0.35249,
+        0.71586
+      ],
+      "h36m_bone_cv_median": 0.09789414243274724,
+      "root_z_min_median_max": [
+        0.243021,
+        0.454675,
+        0.619291
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 7.2,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 73
+    },
+    {
+      "sample_index": 29,
+      "source": "HAU",
+      "json_files": 615,
+      "people_histogram": {
+        "1": 615
+      },
+      "errors": {},
+      "valid_first_poses": 615,
+      "parsed_timestamps": 615,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.024546,
+        0.309655,
+        0.623934
+      ],
+      "h36m_bone_cv_median": 0.12178123404985709,
+      "root_z_min_median_max": [
+        0.373013,
+        0.57156,
+        0.659998
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 61.4,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 615
+    },
+    {
+      "sample_index": 30,
+      "source": "HAU",
+      "json_files": 303,
+      "people_histogram": {
+        "2": 4,
+        "1": 299
+      },
+      "errors": {},
+      "valid_first_poses": 303,
+      "parsed_timestamps": 303,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.008262,
+        0.216898,
+        1.657392
+      ],
+      "h36m_bone_cv_median": 0.33059718316591735,
+      "root_z_min_median_max": [
+        0.154289,
+        0.255241,
+        0.578492
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 30.2,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 303
+    },
+    {
+      "sample_index": 31,
+      "source": "HAU",
+      "json_files": 135,
+      "people_histogram": {
+        "1": 135
+      },
+      "errors": {},
+      "valid_first_poses": 135,
+      "parsed_timestamps": 135,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.002805,
+        0.227223,
+        1.732474
+      ],
+      "h36m_bone_cv_median": 0.4798613304111169,
+      "root_z_min_median_max": [
+        0.060133,
+        0.582211,
+        1.432478
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 13.4,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 135
+    },
+    {
+      "sample_index": 32,
+      "source": "HAU",
+      "json_files": 244,
+      "people_histogram": {
+        "1": 237,
+        "2": 7
+      },
+      "errors": {},
+      "valid_first_poses": 244,
+      "parsed_timestamps": 244,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.013335,
+        0.273604,
+        0.819269
+      ],
+      "h36m_bone_cv_median": 0.15589877791675,
+      "root_z_min_median_max": [
+        0.355586,
+        0.668326,
+        0.742049
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 24.3,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 244
+    },
+    {
+      "sample_index": 33,
+      "source": "HAU",
+      "json_files": 135,
+      "people_histogram": {
+        "1": 135
+      },
+      "errors": {},
+      "valid_first_poses": 135,
+      "parsed_timestamps": 135,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.044921,
+        0.239361,
+        0.461929
+      ],
+      "h36m_bone_cv_median": 0.06275267410722354,
+      "root_z_min_median_max": [
+        0.44429,
+        0.491857,
+        0.543405
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 13.4,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 135
+    },
+    {
+      "sample_index": 34,
+      "source": "HAU",
+      "json_files": 199,
+      "people_histogram": {
+        "1": 199
+      },
+      "errors": {},
+      "valid_first_poses": 199,
+      "parsed_timestamps": 199,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.035285,
+        0.271118,
+        0.664274
+      ],
+      "h36m_bone_cv_median": 0.12815386404249676,
+      "root_z_min_median_max": [
+        0.442033,
+        0.643914,
+        0.717949
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 19.8,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 199
+    },
+    {
+      "sample_index": 35,
+      "source": "HAU",
+      "json_files": 81,
+      "people_histogram": {
+        "1": 81
+      },
+      "errors": {},
+      "valid_first_poses": 81,
+      "parsed_timestamps": 81,
+      "scores_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "scores_all_one": true,
+      "root_xy_abs_max": 0.0,
+      "fraction_frames_min_z_zero": 1.0,
+      "h36m_bone_length_min_median_max": [
+        0.010322,
+        0.049518,
+        1.038485
+      ],
+      "h36m_bone_cv_median": 1.0861761767094262,
+      "root_z_min_median_max": [
+        0.041344,
+        0.050343,
+        0.630099
+      ],
+      "timestamp_delta_s_min_median_max": [
+        0.1,
+        0.1,
+        0.1
+      ],
+      "filename_span_s": 8.0,
+      "index_step_min_median_max": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "nonpositive_time_steps": 0,
+      "depth_video_fps": 10.0,
+      "depth_video_frames": 81
+    }
+  ]
+}

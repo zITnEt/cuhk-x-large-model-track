@@ -1,0 +1,16 @@
+{
+  "title": "CUHK-X Stage 2 Training Assets",
+  "id": "zafarnematov/cuhkx-stage2-training-assets",
+  "subtitle": "Private code and derived features for CUHK-X head training",
+  "description": "Private, non-redistributable training assets for the CUHK-X Large Model Track. Contains project source, derived InternVideo2 Stage 2 training features, the official UniVTG CLIP-B/32 4M checkpoint, and original LIMU-BERT inference code with four official pretrained encoder checkpoints. Upstream UniVTG and LIMU-BERT code is MIT licensed. Excludes credentials, raw media, and test answers.",
+  "licenses": [
+    {
+      "name": "other"
+    }
+  ],
+  "keywords": [
+    "computer vision",
+    "video classification",
+    "multimodal"
+  ]
+}
