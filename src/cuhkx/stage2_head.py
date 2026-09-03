@@ -47,7 +47,7 @@ from .stgcnpp import SKELETON_ENCODER
 from .submission import build_submission, validate_frame
 
 FEATURE_FORMAT_VERSION = 7
-HEAD_FORMAT_VERSION = 26
+HEAD_FORMAT_VERSION = 28
 MEDIA_CACHE_FORMAT_VERSION = 2
 PACKED_IMU_ENCODERS = (IMU_ENCODER, FULL_IMU_ENCODER)
 DEFAULT_SEARCH_POINTS = 50
@@ -318,9 +318,7 @@ class CandidateMISTHead(nn.Module):
         self.video_input_norm = nn.LayerNorm(input_dimension)
         self.text_input_norm = nn.LayerNorm(input_dimension)
         self.video_projection = nn.Linear(input_dimension, hidden_dimension, bias=False)
-        self.text_projection = nn.Linear(input_dimension, hidden_dimension, bias=False)
-        self.video_projection_norm = nn.LayerNorm(hidden_dimension)
-        self.text_projection_norm = nn.LayerNorm(hidden_dimension)
+
         self.modality_embedding = nn.Parameter(torch.zeros(modalities, hidden_dimension))
         nn.init.normal_(self.modality_embedding, std=0.02)
         self.embedding_dropout = nn.Dropout(dropout)
@@ -581,9 +579,7 @@ class SequenceMISTHead(nn.Module):
         self.video_input_norm = nn.LayerNorm(input_dimension)
         self.text_input_norm = nn.LayerNorm(input_dimension)
         self.video_projection = nn.Linear(input_dimension, hidden_dimension, bias=False)
-        self.text_projection = nn.Linear(input_dimension, hidden_dimension, bias=False)
-        self.video_projection_norm = nn.LayerNorm(hidden_dimension)
-        self.text_projection_norm = nn.LayerNorm(hidden_dimension)
+
         self.modality_embedding = nn.Parameter(torch.zeros(modalities, hidden_dimension))
         nn.init.normal_(self.modality_embedding, std=0.02)
         self.embedding_dropout = nn.Dropout(dropout)
@@ -672,6 +668,7 @@ class SequenceMISTHead(nn.Module):
         return window_scores
 
 
+
 class SharedCategoryMISTHead(nn.Module):
     """Visual/sensor temporal encoders and one decoder shared across categories."""
 
@@ -680,6 +677,8 @@ class SharedCategoryMISTHead(nn.Module):
         input_dimension: int,
         modalities: int,
         *,
+        vjepa_dimension: int = 1024,
+        visual_fusion_mode: str = "iv2_vjepa_gated",
         hidden_dimension: int | None = None,
         heads: int = MIST_ATTENTION_HEADS,
         iterations: int = MIST_ITERATIONS,
@@ -715,9 +714,14 @@ class SharedCategoryMISTHead(nn.Module):
             input_dimension != 512 or sensor_modalities != 2
         ):
             raise ValueError("LIMU-BERT requires the six-stream, 512-coordinate packed cache")
+        if visual_fusion_mode not in ("iv2_only", "vjepa_only", "iv2_vjepa_gated"):
+            raise ValueError(f"Invalid visual_fusion_mode: {visual_fusion_mode}")
+
         self.config = {
             "input_dimension": int(input_dimension),
             "modalities": int(modalities),
+            "vjepa_dimension": int(vjepa_dimension),
+            "visual_fusion_mode": visual_fusion_mode,
             "hidden_dimension": int(hidden_dimension),
             "heads": int(heads),
             "iterations": int(iterations),
@@ -730,9 +734,21 @@ class SharedCategoryMISTHead(nn.Module):
             self.config["skeleton_encoder"] = skeleton_encoder
         if sequence_decoder != "drop_dtw":
             self.config["sequence_decoder"] = sequence_decoder
+        
         self.video_input_norm = nn.LayerNorm(input_dimension)
-        self.text_input_norm = nn.LayerNorm(input_dimension)
         self.video_projection = nn.Linear(input_dimension, hidden_dimension, bias=False)
+        self.video_projection_norm = nn.LayerNorm(hidden_dimension)
+
+        self.vjepa_input_norm = nn.LayerNorm(vjepa_dimension)
+        self.vjepa_projection = nn.Linear(vjepa_dimension, hidden_dimension, bias=False)
+        self.vjepa_projection_norm = nn.LayerNorm(hidden_dimension)
+
+        self.visual_fusion_norm = nn.LayerNorm(hidden_dimension)
+        self.vjepa_gate_logits = nn.Parameter(torch.full((4,), -3.0))
+
+        self.text_input_norm = nn.LayerNorm(input_dimension)
+        self.text_projection = nn.Linear(input_dimension, hidden_dimension, bias=False)
+        self.text_projection_norm = nn.LayerNorm(hidden_dimension)
         # Video streams share InternVideo2's representation, while IMU and pose
         # have very different statistics. Small modality-specific projections
         # adapt those sensor tokens without changing either InternVideo2 encoder.
@@ -750,22 +766,15 @@ class SharedCategoryMISTHead(nn.Module):
         )
         if imu_encoder == FULL_IMU_ENCODER:
             self.limu_projection = FullImuSensorProjection(hidden_dimension, dropout)
-        self.text_projection = nn.Linear(input_dimension, hidden_dimension, bias=False)
-        self.video_projection_norm = nn.LayerNorm(hidden_dimension)
-        self.text_projection_norm = nn.LayerNorm(hidden_dimension)
+
         self.modality_embedding = nn.Parameter(torch.zeros(modalities, hidden_dimension))
         nn.init.normal_(self.modality_embedding, std=0.02)
         self.embedding_dropout = nn.Dropout(dropout)
 
-        # Visual streams share one temporal encoder. Each trailing sensor stream
-        # has its own encoder, in the same order as its input projection (IMU,
-        # Skeleton). Every answer category reuses these encoders and one decoder.
-        self.temporal_encoder = TemporalWindowEncoder(
-            hidden_dimension,
-            heads,
-            layers=temporal_encoder_layers,
-            dropout=dropout,
-        )
+        # Visual streams now use V-JEPA and gated fusion (no TemporalWindowEncoder).
+        # Sensor streams keep their existing temporal encoders.
+        # Every answer category reuses these encoders and one decoder.
+
         self.sensor_temporal_encoders = nn.ModuleList(
             [
                 TemporalWindowEncoder(
@@ -814,7 +823,9 @@ class SharedCategoryMISTHead(nn.Module):
         video: torch.Tensor,
         text: torch.Tensor,
         modality_mask: torch.Tensor,
-        *, return_weights: bool = False,
+        *,
+        vjepa_video: torch.Tensor | None = None,
+        return_weights: bool = False,
     ) -> tuple:
         if video.ndim != 4 or text.ndim != 3:
             raise ValueError("Shared MIST expects video [B,M,T,D] and text [B,C,D]")
@@ -826,7 +837,7 @@ class SharedCategoryMISTHead(nn.Module):
             raise ValueError("Shared MIST modality count does not match its configuration")
 
         temporal_encoding = _sinusoidal_temporal_encoding(
-            video.shape[2],
+            32,
             self.config["hidden_dimension"],
             device=video.device,
             dtype=video.dtype,
@@ -838,48 +849,84 @@ class SharedCategoryMISTHead(nn.Module):
             modality_mask[:, :, None].expand(-1, -1, video.shape[2]).to(video.dtype).clone()
         )
         visual_modalities = video.shape[1] - self.config["sensor_modalities"]
-        projected_modalities: list[torch.Tensor] = []
+        
+        # InternVideo2: 64 -> 32
+        iv2_video = video[:, :visual_modalities]
+        if iv2_video.shape[2] == 64:
+            iv2_video = iv2_video.reshape(
+                iv2_video.shape[0], iv2_video.shape[1], 32, 2, -1
+            ).mean(dim=3)
+        
+        if visual_modalities and vjepa_video is None:
+            raise ValueError("vjepa_video must be provided for visual modalities")
+        if visual_modalities and vjepa_video.shape[2] != 32:
+            raise ValueError(f"vjepa_video must have 32 windows, got {vjepa_video.shape[2]}")
+
+        encoded_modalities: list[torch.Tensor] = []
         if visual_modalities:
-            projected_modalities.append(
-                self.video_projection(self.video_input_norm(video[:, :visual_modalities]))
-            )
+            if self.config["visual_fusion_mode"] in ("vjepa_only", "iv2_vjepa_gated"):
+                h_vj = self.vjepa_projection(self.vjepa_input_norm(vjepa_video))
+                h_vj = self.vjepa_projection_norm(h_vj)
+            
+            if self.config["visual_fusion_mode"] in ("iv2_only", "iv2_vjepa_gated"):
+                h_iv = self.video_projection(self.video_input_norm(iv2_video))
+                h_iv = self.video_projection_norm(h_iv)
+
+            if self.config["visual_fusion_mode"] == "iv2_only":
+                fused_visual = h_iv
+            elif self.config["visual_fusion_mode"] == "vjepa_only":
+                fused_visual = h_vj
+            else:
+                gate = torch.sigmoid(self.vjepa_gate_logits).view(1, 4, 1, 1)
+                fused_visual = self.visual_fusion_norm(h_iv + gate * h_vj)
+            
+            # Add embedding before storing
+            visual_emb = self.modality_embedding[None, :visual_modalities, None, :]
+            visual_temp = temporal_encoding[None, None, :, :]
+            fused_visual = fused_visual + visual_emb + visual_temp
+            fused_visual = self.embedding_dropout(fused_visual)
+            
+            encoded_modalities.append(fused_visual)
+        projected_sensors: list[torch.Tensor] = []
         for sensor_index, (normalization, projection) in enumerate(
             zip(self.sensor_input_norms, self.sensor_projections, strict=True)
         ):
             sensor = video[:, visual_modalities + sensor_index]
+            # Sensors 64 -> 32 (sensor shape is B, T, D)
+            if sensor.shape[1] == 64:
+                sensor = sensor.reshape(sensor.shape[0], 32, 2, -1).mean(dim=2)
+                
             if sensor_index == 0 and self.limu_projection is not None:
                 projected, relevance, _ = self.limu_projection(sensor, initial_query)
-                projected_modalities.append(projected.unsqueeze(1))
+                projected_sensors.append(projected.unsqueeze(1))
                 memory_weights[:, visual_modalities] = (
                     relevance * modality_mask[:, visual_modalities, None]
                 )
             else:
-                projected_modalities.append(projection(normalization(sensor)).unsqueeze(1))
+                projected_sensors.append(projection(normalization(sensor)).unsqueeze(1))
                 if sensor_index == 1 and self.skeleton_encoder == SKELETON_ENCODER:
                     memory_weights[:, visual_modalities + sensor_index] *= sensor.any(dim=-1)
-        memory = torch.cat(projected_modalities, dim=1)
-        memory = memory + self.modality_embedding[None, :, None, :]
-        memory = memory + temporal_encoding[None, None, :, :]
-        memory = self.embedding_dropout(self.video_projection_norm(memory))
-        encoded_modalities: list[torch.Tensor] = []
-        if visual_modalities:
-            encoded_modalities.append(
-                self.temporal_encoder(
-                    memory[:, :visual_modalities], modality_mask[:, :visual_modalities]
+
+        if projected_sensors:
+            sensor_memory = torch.cat(projected_sensors, dim=1)
+            sensor_emb = self.modality_embedding[None, visual_modalities:, None, :]
+            sensor_memory = sensor_memory + sensor_emb
+            sensor_memory = sensor_memory + temporal_encoding[None, None, :, :]
+            sensor_memory = self.embedding_dropout(self.video_projection_norm(sensor_memory))
+            
+            for sensor_index, encoder in enumerate(self.sensor_temporal_encoders):
+                modality_index = visual_modalities + sensor_index
+                extra = {}
+                if sensor_index == 1 and self.skeleton_encoder == SKELETON_ENCODER:
+                    extra["window_mask"] = memory_weights[:, modality_index:modality_index + 1] > 0
+                encoded_modalities.append(
+                    encoder(
+                        sensor_memory[:, sensor_index : sensor_index + 1],
+                        modality_mask[:, modality_index : modality_index + 1],
+                        **extra,
+                    )
                 )
-            )
-        for sensor_index, encoder in enumerate(self.sensor_temporal_encoders):
-            modality_index = visual_modalities + sensor_index
-            extra = {}
-            if sensor_index == 1 and self.skeleton_encoder == SKELETON_ENCODER:
-                extra["window_mask"] = memory_weights[:, modality_index:modality_index + 1] > 0
-            encoded_modalities.append(
-                encoder(
-                    memory[:, modality_index : modality_index + 1],
-                    modality_mask[:, modality_index : modality_index + 1],
-                    **extra,
-                )
-            )
+
         memory = torch.cat(encoded_modalities, dim=1)
         query = initial_query
         for block in self.query_decoder:
@@ -898,10 +945,12 @@ class SharedCategoryMISTHead(nn.Module):
         video: torch.Tensor,
         text: torch.Tensor,
         modality_mask: torch.Tensor,
+        *,
+        vjepa_video: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if category not in self.classification_scorers:
             raise ValueError(f"Unsupported shared classification category: {category}")
-        _, query, _ = self._encode(video, text, modality_mask)
+        _, query, _ = self._encode(video, text, modality_mask, vjepa_video=vjepa_video)
         return self.classification_scorers[category](query).squeeze(-1)
 
     def forward_multi(
@@ -909,8 +958,10 @@ class SharedCategoryMISTHead(nn.Module):
         video: torch.Tensor,
         text: torch.Tensor,
         modality_mask: torch.Tensor,
+        *,
+        vjepa_video: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        initial_query, query, _ = self._encode(video, text, modality_mask)
+        initial_query, query, _ = self._encode(video, text, modality_mask, vjepa_video=vjepa_video)
         option_logits = self.multi_option_scorer(query).squeeze(-1)
         evidence = self.multi_evidence_norm(query - self.final_norm(initial_query))
         per_option = self.multi_cardinality_phi(
@@ -925,12 +976,13 @@ class SharedCategoryMISTHead(nn.Module):
         text: torch.Tensor,
         modality_mask: torch.Tensor,
         *,
+        vjepa_video: torch.Tensor | None = None,
         return_diagnostics: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, dict[str, torch.Tensor]]:
         if text.shape[1] != 4:
             raise ValueError("Shared sequence decoding requires four action queries")
         initial_query, query, contextualized_memory, memory_weights = self._encode(
-            video, text, modality_mask, return_weights=True
+            video, text, modality_mask, vjepa_video=vjepa_video, return_weights=True
         )
         memory = self.sequence_memory_norm(contextualized_memory)
         modality_scores = torch.einsum(
