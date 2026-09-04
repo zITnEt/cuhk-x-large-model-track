@@ -115,7 +115,7 @@ def prepare_manifest(
     trials = [
         {
             "trial": i + 1,
-            "worker": "laptop" if i < 25 else "kaggle",
+            "worker": "laptop",
             "hyperparameters": {key: point[key] for key in active_parameters},
         }
         for i, point in enumerate(points)

@@ -837,7 +837,7 @@ class SharedCategoryMISTHead(nn.Module):
             raise ValueError("Shared MIST modality count does not match its configuration")
 
         temporal_encoding = _sinusoidal_temporal_encoding(
-            32,
+            video.shape[2],
             self.config["hidden_dimension"],
             device=video.device,
             dtype=video.dtype,
@@ -880,9 +880,14 @@ class SharedCategoryMISTHead(nn.Module):
                 gate = torch.sigmoid(self.vjepa_gate_logits).view(1, 4, 1, 1)
                 fused_visual = self.visual_fusion_norm(h_iv + gate * h_vj)
             
+            # Upsample fused visual from 32 to 64 windows to match IMU/Skeleton
+            if fused_visual.shape[2] == 32 and video.shape[2] == 64:
+                fused_visual = fused_visual.repeat_interleave(2, dim=2)
+            
             # Add embedding before storing
             visual_emb = self.modality_embedding[None, :visual_modalities, None, :]
             visual_temp = temporal_encoding[None, None, :, :]
+
             fused_visual = fused_visual + visual_emb + visual_temp
             fused_visual = self.embedding_dropout(fused_visual)
             
@@ -892,9 +897,7 @@ class SharedCategoryMISTHead(nn.Module):
             zip(self.sensor_input_norms, self.sensor_projections, strict=True)
         ):
             sensor = video[:, visual_modalities + sensor_index]
-            # Sensors 64 -> 32 (sensor shape is B, T, D)
-            if sensor.shape[1] == 64:
-                sensor = sensor.reshape(sensor.shape[0], 32, 2, -1).mean(dim=2)
+
                 
             if sensor_index == 0 and self.limu_projection is not None:
                 projected, relevance, _ = self.limu_projection(sensor, initial_query)
@@ -1052,6 +1055,7 @@ class FeatureSet:
     imu_contract: str = ""
     skeleton_encoder: str = "handcrafted"
     skeleton_contract: str = ""
+    vjepa_video: np.ndarray | None = None
 
     @classmethod
     def load(cls, path: Path) -> FeatureSet:
@@ -1172,6 +1176,7 @@ class FeatureSet:
                         raise ValueError("Invalid LIMU-BERT embeddings or quality fields")
                     if np.any(imu[..., PACKED_DIM:] != 0):
                         raise ValueError("LIMU-BERT padding must be zero")
+            vjepa_video = data["vjepa_video"].astype(np.float32) if "vjepa_video" in data else None
             return cls(
                 qa_ids=data["qa_ids"].astype(str),
                 paths=data["paths"].astype(str),
@@ -1193,6 +1198,7 @@ class FeatureSet:
                 imu_contract=imu_contract,
                 skeleton_encoder=skeleton_encoder,
                 skeleton_contract=skeleton_contract,
+                vjepa_video=vjepa_video,
             )
 
 
@@ -2348,6 +2354,7 @@ def _fit_sequence_category(
         for start in range(0, shuffled.numel(), HEAD_TRAINING_BATCH_SIZE):
             batch = shuffled[start : start + HEAD_TRAINING_BATCH_SIZE]
             training_video = video_t[batch].clone()
+            training_vjepa = vjepa_video[batch].clone() if vjepa_video is not None else None
             training_targets = target_indices_t[batch].clone()
             reversed_rows = (
                 torch.rand(training_video.shape[0], device=device) < SEQUENCE_REVERSAL_PROBABILITY
@@ -2473,6 +2480,7 @@ def _shared_validation_report(
     targets: torch.Tensor,
     hyperparameters: dict[str, float],
     batch_size: int = HEAD_TRAINING_BATCH_SIZE,
+    vjepa_video: torch.Tensor | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Evaluate all tasks at one common shared-backbone checkpoint."""
     report: dict[str, dict[str, Any]] = {}
@@ -2487,11 +2495,18 @@ def _shared_validation_report(
             category_video = video[indices]
             category_text = text[indices]
             category_modalities = modality_mask[indices]
+            category_vjepa = vjepa_video[indices] if vjepa_video is not None else None
             if category == "multi":
-                option_logits, cardinality_logits = _batched_forward(model.forward_multi,
-                    batch_size,
-                    category_video, category_text, category_modalities
-                )
+                if category_vjepa is not None:
+                    option_logits, cardinality_logits = _batched_forward(
+                        lambda v, t, m, vj: model.forward_multi(v, t, m, vjepa_video=vj), batch_size,
+                        category_video, category_text, category_modalities, category_vjepa
+                    )
+                else:
+                    option_logits, cardinality_logits = _batched_forward(
+                        model.forward_multi, batch_size,
+                        category_video, category_text, category_modalities
+                    )
                 expected_np = _multi_target_indices(features.answers[selected_np])
                 expected = torch.from_numpy(expected_np).long().to(video.device)
                 option_t, count_t = temperature_pair(model.multi_calibration)
@@ -2522,9 +2537,15 @@ def _shared_validation_report(
                 if model.multi_calibration is not None:
                     report[category]["calibration"] = deepcopy(model.multi_calibration)
             elif category == "sequence":
-                window_scores = _batched_forward(model.forward_sequence, batch_size,
-                    category_video, category_text, category_modalities
-                )
+                if category_vjepa is not None:
+                    window_scores = _batched_forward(
+                        lambda v, t, m, vj: model.forward_sequence(v, t, m, vjepa_video=vj), batch_size,
+                        category_video, category_text, category_modalities, category_vjepa
+                    )
+                else:
+                    window_scores = _batched_forward(model.forward_sequence, batch_size,
+                        category_video, category_text, category_modalities
+                    )
                 expected = torch.from_numpy(
                     _sequence_target_indices(features.answers[selected_np])
                 ).long().to(video.device)
@@ -2586,10 +2607,16 @@ def _shared_validation_report(
                     "reversal_probability": SEQUENCE_REVERSAL_PROBABILITY,
                 }
             else:
-                logits = _batched_forward(
-                    lambda *items: model.forward_classification(category, *items), batch_size,
-                    category_video, category_text, category_modalities
-                )
+                if category_vjepa is not None:
+                    logits = _batched_forward(
+                        lambda v, t, m, vj: model.forward_classification(category, v, t, m, vjepa_video=vj), batch_size,
+                        category_video, category_text, category_modalities, category_vjepa
+                    )
+                else:
+                    logits = _batched_forward(
+                        lambda *items: model.forward_classification(category, *items), batch_size,
+                        category_video, category_text, category_modalities
+                    )
                 exact = _validation_accuracy(
                     logits,
                     option_mask[indices],
@@ -2711,6 +2738,11 @@ def _fit_shared_categories(
     )
     text = _normalized_feature_tensor(features.text, device=device)
     modality_mask = torch.from_numpy(features.modality_mask).bool().to(device)
+
+    vjepa_video = None
+    if hasattr(features, "vjepa_video") and features.vjepa_video is not None:
+        vjepa_video = _normalized_feature_tensor(features.vjepa_video, device=device)
+
     option_mask = torch.from_numpy(features.option_mask).bool().to(device)
     targets = torch.from_numpy(features.targets).float().to(device)
     sensor_modalities = sum(
@@ -2812,7 +2844,7 @@ def _fit_shared_categories(
     elif initial_state_dict is not None:
         best_report = _shared_validation_report(
             model, features, validation, video, text, modality_mask, option_mask,
-            targets, hyperparameters, batch_size=batch_size,
+            targets, hyperparameters, batch_size=batch_size, vjepa_video=vjepa_video,
         )
         best_score = _aggregate_validation_accuracy(best_report)
         best_state = _capture_module_state(model)
@@ -2835,7 +2867,7 @@ def _fit_shared_categories(
                 training_modality_mask = _modality_dropout(modality_mask[batch])
                 if category == "multi":
                     option_logits, cardinality_logits = model.forward_multi(
-                        video[batch], text[batch], training_modality_mask
+                        video[batch], text[batch], training_modality_mask, vjepa_video=vjepa_video[batch] if vjepa_video is not None else None
                     )
                     expected = torch.from_numpy(
                         _multi_target_indices(features.answers[batch.cpu().numpy()])
@@ -2846,7 +2878,7 @@ def _fit_shared_categories(
                     )
                     if rdrop_weight is not None:
                         second_options, second_cardinality = model.forward_multi(
-                            video[batch], text[batch], training_modality_mask
+                            video[batch], text[batch], training_modality_mask, vjepa_video=vjepa_video[batch] if vjepa_video is not None else None
                         )
                         loss = rdrop_loss(
                             _multi_set_log_probabilities(option_logits, cardinality_logits),
@@ -2856,6 +2888,7 @@ def _fit_shared_categories(
                         )
                 elif category == "sequence":
                     training_video = video[batch].clone()
+                    training_vjepa = vjepa_video[batch].clone() if vjepa_video is not None else None
                     expected = torch.from_numpy(
                         _sequence_target_indices(features.answers[batch.cpu().numpy()])
                     ).long().to(device)
@@ -2872,6 +2905,7 @@ def _fit_shared_categories(
                         training_video,
                         text[batch],
                         training_modality_mask,
+                        vjepa_video=training_vjepa,
                         return_diagnostics=True,
                     )
                     if sequence_decoder == "ctc":
@@ -2895,12 +2929,12 @@ def _fit_shared_categories(
                 else:
                     if category == "emotion" and change_scorer is not None:
                         _, emotion_query, _ = model._encode(
-                            video[batch], text[batch], training_modality_mask
+                            video[batch], text[batch], training_modality_mask, vjepa_video=vjepa_video[batch] if vjepa_video is not None else None
                         )
                         logits = model.classification_scorers[category](emotion_query).squeeze(-1)
                     else:
                         logits = model.forward_classification(
-                            category, video[batch], text[batch], training_modality_mask
+                            category, video[batch], text[batch], training_modality_mask, vjepa_video=vjepa_video[batch] if vjepa_video is not None else None
                         )
                     loss = torch.nn.functional.cross_entropy(
                         logits.masked_fill(~option_mask[batch], float("-inf")),
@@ -2925,7 +2959,7 @@ def _fit_shared_categories(
                             loss = loss + action_change_weight * auxiliary
                     if category == "emotion" and rdrop_weight is not None:
                         second_logits = model.forward_classification(
-                            category, video[batch], text[batch], training_modality_mask
+                            category, video[batch], text[batch], training_modality_mask, vjepa_video=vjepa_video[batch] if vjepa_video is not None else None
                         )
                         loss = rdrop_loss(
                             torch.log_softmax(
@@ -2956,6 +2990,7 @@ def _fit_shared_categories(
             targets,
             hyperparameters,
             batch_size=batch_size,
+            vjepa_video=vjepa_video,
         )
         score = _aggregate_validation_accuracy(report)
         if score > best_score:
