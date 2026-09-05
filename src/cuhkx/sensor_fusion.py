@@ -19,6 +19,17 @@ class MagneticResidualAdapter(nn.Module):
     def forward(self, inertial: torch.Tensor, magnetic_scaled: torch.Tensor):
         return inertial + self.magnetic_projection(magnetic_scaled)
 
+class ExtraChannelsResidualAdapter(nn.Module):
+    """Add 12 extra channels to a pretrained 72-coordinate representation."""
+
+    def __init__(self):
+        super().__init__()
+        self.extra_projection = nn.Linear(12, EMBED_DIM, bias=False)
+        nn.init.zeros_(self.extra_projection.weight)
+
+    def forward(self, inertial: torch.Tensor, extra_scaled: torch.Tensor):
+        return inertial + self.extra_projection(extra_scaled)
+
 
 class NineAxisLimuEncoder(nn.Module):
     """Nine channels in, 72 out; only the six inertial channels are pretrained.
@@ -39,7 +50,7 @@ class NineAxisLimuEncoder(nn.Module):
         return self
 
     def forward(self, samples: torch.Tensor):
-        if samples.ndim != 3 or samples.shape[-1] != 9:
+        if samples.shape[-1] != 9:
             raise ValueError("Nine-axis IMU encoder expects [batch, time, 9]")
         with torch.no_grad():
             inertial = self.pretrained(samples[..., :6])
@@ -49,7 +60,7 @@ class NineAxisLimuEncoder(nn.Module):
 class LimuSensorProjection(nn.Module):
     def __init__(self, hidden: int, dropout: float):
         super().__init__()
-        self.magnetic_adapter = MagneticResidualAdapter()
+        self.magnetic_adapter = ExtraChannelsResidualAdapter()
         self.input_norm = nn.LayerNorm(EMBED_DIM)
         self.projection = nn.Sequential(
             nn.Linear(72, 128),

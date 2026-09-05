@@ -21,7 +21,7 @@ from .stage2 import STAGE2_MULTIMODAL_MODALITIES
 IMU_ENCODER = "original_limu_bert_uci_magnetic_v1"
 EMBED_DIM = 72
 DEVICES = len(IMU_DEVICE_ORDER)
-DEVICE_DIM = EMBED_DIM + 3
+DEVICE_DIM = EMBED_DIM + 12
 QUALITY_START = DEVICES * DEVICE_DIM
 PACKED_DIM = QUALITY_START + DEVICES * 2
 SAMPLE_HZ = 20
@@ -38,8 +38,8 @@ def feature_contract(root: Path = DEFAULT_ROOT) -> dict:
         "extractor_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
         "devices": list(IMU_DEVICE_ORDER),
         "embedding_dimension": EMBED_DIM,
-        "raw_channels_per_device": 9,
-        "magnetic_branch": "trainable_linear_3_to_72_residual",
+        "raw_channels_per_device": 18,
+        "magnetic_branch": "trainable_linear_12_to_72_residual",
         "magnetic_scale_from_microtesla": 0.01,
         "sample_hz": SAMPLE_HZ,
         "context_samples": CONTEXT_SAMPLES,
@@ -67,9 +67,13 @@ def prepare_windows(rows: pd.DataFrame, windows: int) -> list[tuple]:
     rows = rows.copy()
     rows["timestamp"] = pd.to_datetime(rows["time"], errors="coerce", format="mixed")
     rows["device_id"] = rows["device"].astype(str).str.extract(DEVICE_PATTERN, expand=False)
-    # CSV: acceleration 0:3, gyro 3:6, Euler angles 6:9, magnetic field 9:12.
-    columns = [f"value_{i}" for i in (*range(6), *range(9, 12))]
+    # CSV: acceleration 0:3, gyro 3:6, Euler 6:9, Mag 9:12, Quat 12:16, Height 16, Pressure 17
+    columns = [f"value_{i}" for i in range(18)]
     rows[columns] = rows[columns].apply(pd.to_numeric, errors="coerce")
+    
+    # Fill missing Height and Pressure with 0.0
+    rows[["value_16", "value_17"]] = rows[["value_16", "value_17"]].fillna(0.0)
+    
     rows = rows.dropna(subset=["timestamp", "device_id", *columns])
     rows = rows[np.isfinite(rows[columns].to_numpy()).all(axis=1)]
     if rows.empty:
@@ -160,9 +164,9 @@ class LimuFeatureExtractor:
                         output[target, offset:offset + EMBED_DIM] = (
                             embedding[pool].mean(axis=0)
                         )
-                        output[target, offset + EMBED_DIM:offset + DEVICE_DIM] = (
-                            task[2][pool, 6:9].mean(axis=0) / 100.0
-                        )
+                        raw_extra = task[2][pool, 6:18].mean(axis=0)
+                        raw_extra[3:6] /= 100.0  # Scale magnetic field 
+                        output[target, offset + EMBED_DIM:offset + DEVICE_DIM] = raw_extra
                         quality_start = QUALITY_START + 2 * device
                         output[target, quality_start:quality_start + 2] = quality
         if not np.isfinite(output).all():

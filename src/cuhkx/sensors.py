@@ -85,9 +85,17 @@ def _imu_rows(unit_path: Path) -> pd.DataFrame:
         frame = pd.read_csv(csv_path, encoding="utf-8-sig")
         if frame.empty or frame.shape[1] < 18:
             continue
-        frame = frame.iloc[:, :18].copy()
-        frame.columns = ["time", "device", *[f"value_{index}" for index in range(16)]]
-        frames.append(frame)
+        extracted = frame.iloc[:, :18].copy()
+        extracted.columns = ["time", "device", *[f"value_{index}" for index in range(16)]]
+        
+        h_col = next((c for c in frame.columns if 'Height' in c or b'\xe9\xab\x98\xe5\xba\xa6'.decode('utf-8') in c), None)
+        p_col = next((c for c in frame.columns if 'Pressure' in c or b'\xe6\xb0\x94\xe5\x8e\x8b'.decode('utf-8') in c), None)
+        
+        import numpy as np
+        extracted['value_16'] = frame[h_col] if h_col else np.nan
+        extracted['value_17'] = frame[p_col] if p_col else np.nan
+        
+        frames.append(extracted)
     if not frames:
         return pd.DataFrame()
     return pd.concat(frames, ignore_index=True)
