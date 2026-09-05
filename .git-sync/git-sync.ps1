@@ -67,7 +67,7 @@ try {
     }
 
     if ($Mode -eq "Full") {
-        if ((Invoke-GitSyncCommand @("fetch", "--prune", "origin")) -ne 0) {
+        if ((Invoke-GitSyncCommand @("fetch", "--prune", "--tags", "origin")) -ne 0) {
             Write-GitSyncLog "Fetch failed; no local branch was changed."
             exit 1
         }
@@ -130,6 +130,17 @@ try {
     $gitSyncStatus = 0
     if ((Invoke-GitSyncCommand @("push", "--all", "origin")) -ne 0) {
         $gitSyncStatus = 1
+    }
+    else {
+        $gitSyncBranches = @(& git -C $gitSyncRepoRoot for-each-ref "--format=%(refname:short)" refs/heads)
+        foreach ($gitSyncBranch in $gitSyncBranches) {
+            $gitSyncUpstream = (& git -C $gitSyncRepoRoot for-each-ref "--format=%(upstream:short)" "refs/heads/$gitSyncBranch").Trim()
+            if (-not $gitSyncUpstream) {
+                & git -C $gitSyncRepoRoot config "branch.$gitSyncBranch.remote" origin
+                & git -C $gitSyncRepoRoot config "branch.$gitSyncBranch.merge" "refs/heads/$gitSyncBranch"
+                Write-GitSyncLog "Configured upstream origin/$gitSyncBranch."
+            }
+        }
     }
     if ((Invoke-GitSyncCommand @("push", "--tags", "origin")) -ne 0) {
         $gitSyncStatus = 1
