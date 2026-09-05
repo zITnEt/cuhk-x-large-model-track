@@ -1,0 +1,16 @@
+#!/bin/sh
+
+git_common_dir="$(git rev-parse --git-common-dir 2>/dev/null)" || exit 0
+
+case "$git_common_dir" in
+    /*|[A-Za-z]:/*) ;;
+    *) git_common_dir="$(git rev-parse --show-toplevel)/$git_common_dir" ;;
+esac
+
+sync_script="$git_common_dir/git-sync.ps1"
+if [ -f "$sync_script" ]; then
+    powershell.exe -NoLogo -NoProfile -NonInteractive -WindowStyle Hidden \
+        -ExecutionPolicy Bypass -File "$sync_script" -Mode Push
+fi
+
+exit 0
