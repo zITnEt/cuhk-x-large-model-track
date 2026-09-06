@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, fields, replace
@@ -16,6 +17,7 @@ from torch import nn
 
 from .action_change import ActionChangeTargets, candidate_regression_loss
 from .data import discover_dataset, load_tables, resolve_video_files
+from .hierarchical_head import SharedCategoryMISTHead
 from .limu_features import IMU_ENCODER, PACKED_DIM, QUALITY_START
 from .limu_full_imu import IMU_ENCODER as FULL_IMU_ENCODER
 from .limu_full_imu import FullImuSensorProjection, validate_packed
@@ -47,7 +49,7 @@ from .stgcnpp import SKELETON_ENCODER
 from .submission import build_submission, validate_frame
 
 FEATURE_FORMAT_VERSION = 7
-HEAD_FORMAT_VERSION = 28
+HEAD_FORMAT_VERSION = 30
 MEDIA_CACHE_FORMAT_VERSION = 2
 PACKED_IMU_ENCODERS = (IMU_ENCODER, FULL_IMU_ENCODER)
 DEFAULT_SEARCH_POINTS = 50
@@ -84,10 +86,6 @@ MULTI_SUBSET_MASK = np.asarray(
 )
 MULTI_SUBSET_SIZES = MULTI_SUBSET_MASK.sum(axis=1).astype(np.int64)
 SEQUENCE_TO_INDEX = {label: index for index, label in enumerate(SEQUENCE_PERMUTATION_LABELS)}
-SEQUENCE_REVERSE_INDEX = np.asarray(
-    [SEQUENCE_TO_INDEX[label[::-1]] for label in SEQUENCE_PERMUTATION_LABELS],
-    dtype=np.int64,
-)
 SEQUENCE_OPTION_PAIRS = tuple(combinations(range(4), 2))
 SEQUENCE_PAIRWISE_TARGETS = np.asarray(
     [
@@ -155,21 +153,11 @@ def _propagate_recording_vjepa_features(
     return vjepa_video
 
 
-def _reverse_sequence_modalities(
-    video: torch.Tensor,
-    vjepa_video: torch.Tensor | None,
-    rows: torch.Tensor,
-) -> None:
-    """Reverse every temporal feature stream selected for sequence augmentation."""
-    video[rows] = video[rows].flip(dims=(2,))
-    if vjepa_video is not None:
-        vjepa_video[rows] = vjepa_video[rows].flip(dims=(2,))
 SEQUENCE_ALIGNMENT_TEMPERATURE = 1.0
 SEQUENCE_DROP_DTW_TEMPERATURE = 0.1
 SEQUENCE_DROP_PERCENTILE = 30.0
 SEQUENCE_CLUSTER_TEMPERATURE = 0.1
 SEQUENCE_PAIRWISE_TEMPERATURE = 1.0
-SEQUENCE_REVERSAL_PROBABILITY = 0.5
 TRAINABLE_CATEGORIES = (
     "single",
     "multi",
@@ -178,6 +166,9 @@ TRAINABLE_CATEGORIES = (
     "object_interaction",
     "sequence",
 )
+CATEGORY_TO_INDEX = {
+    category: index for index, category in enumerate(TRAINABLE_CATEGORIES)
+}
 
 
 def _mist_hidden_dimension(input_dimension: int) -> int:
@@ -256,6 +247,51 @@ class TemporalWindowEncoder(nn.Module):
             )
         contextualized = self.encoder(sequences).reshape(batch, modalities, windows, hidden)
         return contextualized * modality_mask[:, :, None, None].to(video.dtype)
+
+
+class DilatedTemporalSequenceEncoder(nn.Module):
+    """Lightweight sequence-only temporal context at the native window rate."""
+
+    def __init__(self, hidden_dimension: int, *, layers: int = 2, dropout: float = 0.1) -> None:
+        super().__init__()
+        if layers <= 0:
+            raise ValueError("Sequence temporal layers must be positive")
+        self.blocks = nn.ModuleList()
+        for layer in range(layers):
+            dilation = 2**layer
+            self.blocks.append(
+                nn.ModuleDict(
+                    {
+                        "norm": nn.LayerNorm(hidden_dimension),
+                        "depthwise": nn.Conv1d(
+                            hidden_dimension,
+                            hidden_dimension,
+                            kernel_size=3,
+                            padding=dilation,
+                            dilation=dilation,
+                            groups=hidden_dimension,
+                        ),
+                        "pointwise": nn.Conv1d(hidden_dimension, hidden_dimension, kernel_size=1),
+                        "dropout": nn.Dropout(dropout),
+                    }
+                )
+            )
+
+    def forward(self, timeline: torch.Tensor) -> torch.Tensor:
+        if timeline.ndim != 4:
+            raise ValueError("Sequence temporal encoder expects [B,C,T,H]")
+        batch, candidates, windows, hidden = timeline.shape
+        output = timeline
+        for block in self.blocks:
+            residual = output
+            encoded = block["norm"](output).reshape(batch * candidates, windows, hidden)
+            encoded = encoded.transpose(1, 2)
+            encoded = block["depthwise"](encoded)
+            encoded = torch.nn.functional.gelu(encoded)
+            encoded = block["pointwise"](encoded).transpose(1, 2)
+            encoded = encoded.reshape(batch, candidates, windows, hidden)
+            output = residual + block["dropout"](encoded)
+        return output
 
 
 class IterativeCandidateAttention(nn.Module):
@@ -734,7 +770,7 @@ class SequenceMISTHead(nn.Module):
 
 
 
-class SharedCategoryMISTHead(nn.Module):
+class PreviousSharedCategoryMISTHead(nn.Module):
     """Visual/sensor temporal encoders and one decoder shared across categories."""
 
     def __init__(
@@ -753,6 +789,7 @@ class SharedCategoryMISTHead(nn.Module):
         imu_encoder: str = "handcrafted",
         skeleton_encoder: str = "handcrafted",
         sequence_decoder: str = "drop_dtw",
+        sequence_temporal_layers: int = 2,
     ) -> None:
         super().__init__()
         if sequence_decoder not in ("drop_dtw", "ctc"):
@@ -764,6 +801,8 @@ class SharedCategoryMISTHead(nn.Module):
             raise ValueError("Shared hidden dimension must be divisible by attention heads")
         if modalities <= 0 or iterations <= 0:
             raise ValueError("Shared modalities and decoder iterations must be positive")
+        if sequence_temporal_layers <= 0:
+            raise ValueError("Sequence temporal layers must be positive")
         if not 0 <= sensor_modalities <= modalities:
             raise ValueError("Sensor modality count must be between zero and all modalities")
         if imu_encoder not in ("handcrafted", *PACKED_IMU_ENCODERS):
@@ -794,6 +833,7 @@ class SharedCategoryMISTHead(nn.Module):
             "temporal_encoder_layers": int(temporal_encoder_layers),
             "sensor_modalities": int(sensor_modalities),
             "imu_encoder": imu_encoder,
+            "sequence_temporal_layers": int(sequence_temporal_layers),
         }
         if skeleton_encoder != "handcrafted":
             self.config["skeleton_encoder"] = skeleton_encoder
@@ -809,7 +849,18 @@ class SharedCategoryMISTHead(nn.Module):
         self.vjepa_projection_norm = nn.LayerNorm(hidden_dimension)
 
         self.visual_fusion_norm = nn.LayerNorm(hidden_dimension)
-        self.vjepa_gate_logits = nn.Parameter(torch.full((4,), -3.0))
+        self.visual_category_embedding = nn.Embedding(
+            len(TRAINABLE_CATEGORIES), hidden_dimension
+        )
+        self.visual_gate = nn.Sequential(
+            nn.LayerNorm(hidden_dimension * 3 + 1),
+            nn.Linear(hidden_dimension * 3 + 1, hidden_dimension),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dimension, 1),
+        )
+        nn.init.normal_(self.visual_gate[-1].weight, std=0.02)
+        nn.init.zeros_(self.visual_gate[-1].bias)
 
         self.text_input_norm = nn.LayerNorm(input_dimension)
         self.text_projection = nn.Linear(input_dimension, hidden_dimension, bias=False)
@@ -879,9 +930,66 @@ class SharedCategoryMISTHead(nn.Module):
         self.sequence_modality_key = nn.Linear(hidden_dimension, hidden_dimension, bias=False)
         self.sequence_alignment_query = nn.Linear(hidden_dimension, hidden_dimension, bias=False)
         self.sequence_alignment_key = nn.Linear(hidden_dimension, hidden_dimension, bias=False)
+        self.sequence_temporal_encoder = DilatedTemporalSequenceEncoder(
+            hidden_dimension,
+            layers=sequence_temporal_layers,
+            dropout=dropout,
+        )
         # Only the opt-in architecture adds parameters or consumes initialization RNG.
         if sequence_decoder == "ctc":
             self.sequence_blank_scorer = nn.Linear(hidden_dimension, 1)
+
+    @staticmethod
+    def _align_temporal_features(features: torch.Tensor, windows: int) -> torch.Tensor:
+        """Linearly align a modality timeline without reducing the target resolution."""
+        if features.ndim != 4 or windows <= 0:
+            raise ValueError("Temporal alignment expects [B,M,T,H] and positive windows")
+        if features.shape[2] == windows:
+            return features
+        batch, modalities, source_windows, hidden = features.shape
+        aligned = torch.nn.functional.interpolate(
+            features.permute(0, 1, 3, 2).reshape(
+                batch * modalities, hidden, source_windows
+            ),
+            size=windows,
+            mode="linear",
+            align_corners=False,
+        )
+        return aligned.reshape(batch, modalities, hidden, windows).permute(0, 1, 3, 2)
+
+    def _conditioned_visual_gate(
+        self,
+        initial_query: torch.Tensor,
+        h_iv: torch.Tensor,
+        h_vj: torch.Tensor,
+        availability: torch.Tensor,
+        category: str,
+    ) -> torch.Tensor:
+        """Return an InternVideo2 mixture weight for each example and modality."""
+        if category not in CATEGORY_TO_INDEX:
+            raise ValueError(f"Unsupported visual-fusion category: {category}")
+        if h_iv.shape != h_vj.shape or h_iv.ndim != 4:
+            raise ValueError("Visual fusion streams must have matching [B,M,T,H] shapes")
+        if availability.shape != h_iv.shape[:2]:
+            raise ValueError("Visual availability does not match the fusion streams")
+        category_index = torch.full(
+            (h_iv.shape[0],),
+            CATEGORY_TO_INDEX[category],
+            device=h_iv.device,
+            dtype=torch.long,
+        )
+        question = initial_query.mean(dim=1) + self.visual_category_embedding(category_index)
+        question = question[:, None].expand(-1, h_iv.shape[1], -1)
+        gate_input = torch.cat(
+            (
+                question,
+                h_iv.mean(dim=2),
+                h_vj.mean(dim=2),
+                availability.to(h_iv.dtype).unsqueeze(-1),
+            ),
+            dim=-1,
+        )
+        return torch.sigmoid(self.visual_gate(gate_input)).unsqueeze(-1)
 
     def _encode(
         self,
@@ -890,6 +998,7 @@ class SharedCategoryMISTHead(nn.Module):
         modality_mask: torch.Tensor,
         *,
         vjepa_video: torch.Tensor | None = None,
+        category: str = "single",
         return_weights: bool = False,
     ) -> tuple:
         if video.ndim != 4 or text.ndim != 3:
@@ -915,46 +1024,53 @@ class SharedCategoryMISTHead(nn.Module):
         )
         visual_modalities = video.shape[1] - self.config["sensor_modalities"]
         
-        # InternVideo2: 64 -> 32
         iv2_video = video[:, :visual_modalities]
-        if iv2_video.shape[2] == 64:
-            iv2_video = iv2_video.reshape(
-                iv2_video.shape[0], iv2_video.shape[1], 32, 2, -1
-            ).mean(dim=3)
-        
+
         if visual_modalities and vjepa_video is None:
             raise ValueError("vjepa_video must be provided for visual modalities")
-        if visual_modalities and vjepa_video.shape[2] != 32:
-            raise ValueError(f"vjepa_video must have 32 windows, got {vjepa_video.shape[2]}")
+        if visual_modalities and (
+            vjepa_video.ndim != 4
+            or vjepa_video.shape[:2] != (video.shape[0], visual_modalities)
+            or vjepa_video.shape[2] <= 0
+        ):
+            raise ValueError(
+                "vjepa_video must have shape [batch, visual modality, window, dimension]"
+            )
 
         encoded_modalities: list[torch.Tensor] = []
         if visual_modalities:
+            visual_availability = modality_mask[:, :visual_modalities]
+            available = visual_availability[:, :, None, None].to(video.dtype)
             if self.config["visual_fusion_mode"] in ("vjepa_only", "iv2_vjepa_gated"):
                 h_vj = self.vjepa_projection(self.vjepa_input_norm(vjepa_video))
                 h_vj = self.vjepa_projection_norm(h_vj)
-            
+                h_vj = self._align_temporal_features(h_vj, video.shape[2]) * available
+
             if self.config["visual_fusion_mode"] in ("iv2_only", "iv2_vjepa_gated"):
                 h_iv = self.video_projection(self.video_input_norm(iv2_video))
-                h_iv = self.video_projection_norm(h_iv)
+                h_iv = self.video_projection_norm(h_iv) * available
 
             if self.config["visual_fusion_mode"] == "iv2_only":
                 fused_visual = h_iv
             elif self.config["visual_fusion_mode"] == "vjepa_only":
                 fused_visual = h_vj
             else:
-                gate = torch.sigmoid(self.vjepa_gate_logits).view(1, 4, 1, 1)
-                fused_visual = self.visual_fusion_norm(h_iv + gate * h_vj)
-            
-            # Upsample fused visual from 32 to 64 windows to match IMU/Skeleton
-            if fused_visual.shape[2] == 32 and video.shape[2] == 64:
-                fused_visual = fused_visual.repeat_interleave(2, dim=2)
+                gate = self._conditioned_visual_gate(
+                    initial_query,
+                    h_iv,
+                    h_vj,
+                    visual_availability,
+                    category,
+                )
+                fused_visual = self.visual_fusion_norm(gate * h_iv + (1.0 - gate) * h_vj)
+                fused_visual = fused_visual * available
             
             # Add embedding before storing
             visual_emb = self.modality_embedding[None, :visual_modalities, None, :]
             visual_temp = temporal_encoding[None, None, :, :]
 
             fused_visual = fused_visual + visual_emb + visual_temp
-            fused_visual = self.embedding_dropout(fused_visual)
+            fused_visual = self.embedding_dropout(fused_visual) * available
             
             encoded_modalities.append(fused_visual)
         projected_sensors: list[torch.Tensor] = []
@@ -1018,7 +1134,13 @@ class SharedCategoryMISTHead(nn.Module):
     ) -> torch.Tensor:
         if category not in self.classification_scorers:
             raise ValueError(f"Unsupported shared classification category: {category}")
-        _, query, _ = self._encode(video, text, modality_mask, vjepa_video=vjepa_video)
+        _, query, _ = self._encode(
+            video,
+            text,
+            modality_mask,
+            vjepa_video=vjepa_video,
+            category=category,
+        )
         return self.classification_scorers[category](query).squeeze(-1)
 
     def forward_multi(
@@ -1029,7 +1151,13 @@ class SharedCategoryMISTHead(nn.Module):
         *,
         vjepa_video: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        initial_query, query, _ = self._encode(video, text, modality_mask, vjepa_video=vjepa_video)
+        initial_query, query, _ = self._encode(
+            video,
+            text,
+            modality_mask,
+            vjepa_video=vjepa_video,
+            category="multi",
+        )
         option_logits = self.multi_option_scorer(query).squeeze(-1)
         evidence = self.multi_evidence_norm(query - self.final_norm(initial_query))
         per_option = self.multi_cardinality_phi(
@@ -1050,7 +1178,12 @@ class SharedCategoryMISTHead(nn.Module):
         if text.shape[1] != 4:
             raise ValueError("Shared sequence decoding requires four action queries")
         initial_query, query, contextualized_memory, memory_weights = self._encode(
-            video, text, modality_mask, vjepa_video=vjepa_video, return_weights=True
+            video,
+            text,
+            modality_mask,
+            vjepa_video=vjepa_video,
+            category="sequence",
+            return_weights=True,
         )
         memory = self.sequence_memory_norm(contextualized_memory)
         modality_scores = torch.einsum(
@@ -1072,6 +1205,7 @@ class SharedCategoryMISTHead(nn.Module):
                 dim=2, keepdim=True
             ).clamp_min(1e-8)
         fused_timeline = torch.einsum("bcmt,bmth->bcth", modality_weights, memory)
+        fused_timeline = self.sequence_temporal_encoder(fused_timeline)
         alignment_scores = torch.einsum(
             "bch,bcth->bct",
             self.sequence_alignment_query(query),
@@ -1242,6 +1376,14 @@ class FeatureSet:
                         raise ValueError("Invalid LIMU-BERT embeddings or quality fields")
                     if np.any(imu[..., PACKED_DIM:] != 0):
                         raise ValueError("LIMU-BERT padding must be zero")
+                    from .limu_features import AUX_CHANNELS, DEVICE_DIM, EMBED_DIM
+
+                    if json.loads(imu_contract).get("aux_channels") != list(AUX_CHANNELS):
+                        raise ValueError("Rebuild IMU cache: expected twelve auxiliary fields")
+                    devices = imu[..., :QUALITY_START].reshape(*imu.shape[:-1], 5, DEVICE_DIM)
+                    availability = devices[..., EMBED_DIM + 12:]
+                    if (availability < 0).any() or (availability > 1).any():
+                        raise ValueError("Invalid IMU auxiliary availability")
             vjepa_video = data["vjepa_video"].astype(np.float32) if "vjepa_video" in data else None
             if vjepa_video is not None:
                 vjepa_video = _propagate_recording_vjepa_features(vjepa_video, paths)
@@ -2421,25 +2563,15 @@ def _fit_sequence_category(
         shuffled = train_indices[torch.randperm(train_indices.numel(), device=device)]
         for start in range(0, shuffled.numel(), HEAD_TRAINING_BATCH_SIZE):
             batch = shuffled[start : start + HEAD_TRAINING_BATCH_SIZE]
-            training_video = video_t[batch].clone()
-            training_targets = target_indices_t[batch].clone()
-            reversed_rows = (
-                torch.rand(training_video.shape[0], device=device) < SEQUENCE_REVERSAL_PROBABILITY
-            )
-            if reversed_rows.any():
-                training_video[reversed_rows] = training_video[reversed_rows].flip(dims=(2,))
-                reverse_indices = torch.as_tensor(SEQUENCE_REVERSE_INDEX, device=device)
-                training_targets[reversed_rows] = reverse_indices[training_targets[reversed_rows]]
-
             window_scores, diagnostics = model(
-                training_video,
+                video_t[batch],
                 text_t[batch],
                 modality_mask_t[batch],
                 return_diagnostics=True,
             )
             dtw_loss = _sequence_drop_dtw_loss(
                 window_scores,
-                training_targets,
+                target_indices_t[batch],
                 match_temperature=hyperparameters["sequence_match_temperature"],
                 drop_percentile=hyperparameters["sequence_drop_percentile"],
                 drop_dtw_temperature=hyperparameters["sequence_drop_dtw_temperature"],
@@ -2509,7 +2641,6 @@ def _fit_sequence_category(
         "training_objective": "L_dtw + L_clust",
         "score_loss": "gold_order_drop_dtw_alignment_cost",
         "clustering_loss": "identity_visual_text_correspondence",
-        "reversal_probability": SEQUENCE_REVERSAL_PROBABILITY,
         "initialization": initialization,
         "initialized_parameter_tensors": initialized_parameters,
         "modality_selection": "candidate_and_timestamp_conditioned",
@@ -2646,7 +2777,6 @@ def _shared_validation_report(
                         "temporal_windows": int(category_video.shape[2]),
                         "classes": 5, "blank_index": 4, "valid_orders": 24,
                         "action_drops": "forbidden",
-                        "reversal_probability": SEQUENCE_REVERSAL_PROBABILITY,
                     }
                     continue
                 permutation_scores = _soft_drop_dtw_permutation_scores(
@@ -2683,7 +2813,6 @@ def _shared_validation_report(
                     ],
                     "action_drops": "forbidden",
                     "video_window_drops": "interspersed",
-                    "reversal_probability": SEQUENCE_REVERSAL_PROBABILITY,
                 }
             else:
                 if category_vjepa is not None:
@@ -2780,6 +2909,8 @@ def _fit_shared_categories(
     action_change_weight: float = 0.0,
     action_change_target: str = "text",
     sequence_decoder: str = "drop_dtw",
+    training_statistics: bool = False,
+    train_on_all_data: bool = False,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Jointly train every category through the same visual/sensor/query backbone.
 
@@ -2840,6 +2971,7 @@ def _fit_shared_categories(
         imu_encoder=features.imu_encoder,
         skeleton_encoder=features.skeleton_encoder,
         sequence_decoder=sequence_decoder,
+        dropout=hyperparameters.get("dropout", MIST_DROPOUT),
     ).to(device)
     if initial_state_dict is not None:
         model.load_state_dict(initial_state_dict, strict=True)
@@ -2865,10 +2997,9 @@ def _fit_shared_categories(
     )
     sequence_parameters = (
         list(model.sequence_memory_norm.parameters())
-        + list(model.sequence_modality_query.parameters())
-        + list(model.sequence_modality_key.parameters())
         + list(model.sequence_alignment_query.parameters())
         + list(model.sequence_alignment_key.parameters())
+        + list(model.sequence_temporal_encoder.parameters())
     )
     if sequence_decoder == "ctc":
         sequence_parameters.extend(model.sequence_blank_scorer.parameters())
@@ -2901,7 +3032,9 @@ def _fit_shared_categories(
         if not category_rows.any():
             continue
         category_validation = validation[category_rows]
-        if not category_validation.any() or category_validation.all():
+        if train_on_all_data and validation.any():
+            raise ValueError("All-data training requires an empty validation partition")
+        if not train_on_all_data and (not category_validation.any() or category_validation.all()):
             raise ValueError(f"Category {category} needs both train and validation subjects")
         train_rows = category_rows & ~validation
         training_indices[category] = torch.from_numpy(np.flatnonzero(train_rows)).long().to(device)
@@ -2935,8 +3068,11 @@ def _fit_shared_categories(
         best_state = _capture_module_state(model)
         if change_scorer is not None:
             best_change_state = _capture_module_state(change_scorer)
-    reverse_indices = torch.as_tensor(SEQUENCE_REVERSE_INDEX, device=device)
     for epoch in range(epochs_trained, epochs):
+        epoch_started = time.monotonic()
+        training_totals = {}
+        if training_statistics and device == "cuda":
+            torch.cuda.reset_peak_memory_stats()
         epochs_trained = epoch + 1
         model.train()
         emotion_totals = {"rows": 0, "eligible_rows": 0, "ce_sum": 0.0, "aux_sum": 0.0}
@@ -2945,11 +3081,17 @@ def _fit_shared_categories(
         rotation = epoch % len(category_order)
         category_order = category_order[rotation:] + category_order[:rotation]
         for category in category_order:
+            category_started = time.monotonic()
+            totals = {"rows": 0, "batches": 0, "loss_sum": 0.0,
+                      "gradient_norm_sum": 0.0, "clipped_batches": 0}
             indices = training_indices[category]
             shuffled = indices[torch.randperm(indices.numel(), device=device)]
             for start in range(0, shuffled.numel(), batch_size):
                 batch = shuffled[start : start + batch_size]
-                training_modality_mask = _modality_dropout(modality_mask[batch])
+                training_modality_mask = _modality_dropout(
+                    modality_mask[batch],
+                    probability=hyperparameters.get("modality_dropout", MODALITY_DROPOUT_PROBABILITY),
+                )
                 batch_vjepa = vjepa_video[batch] if vjepa_video is not None else None
                 if category == "multi":
                     option_logits, cardinality_logits = model.forward_multi(
@@ -2979,25 +3121,14 @@ def _fit_shared_categories(
                             weight=rdrop_weight,
                         )
                 elif category == "sequence":
-                    training_video = video[batch].clone()
-                    training_vjepa = batch_vjepa.clone() if batch_vjepa is not None else None
                     expected = torch.from_numpy(
                         _sequence_target_indices(features.answers[batch.cpu().numpy()])
                     ).long().to(device)
-                    reversed_rows = (
-                        torch.rand(training_video.shape[0], device=device)
-                        < SEQUENCE_REVERSAL_PROBABILITY
-                    )
-                    if reversed_rows.any():
-                        _reverse_sequence_modalities(
-                            training_video, training_vjepa, reversed_rows
-                        )
-                        expected[reversed_rows] = reverse_indices[expected[reversed_rows]]
                     window_scores, diagnostics = model.forward_sequence(
-                        training_video,
+                        video[batch],
                         text[batch],
                         training_modality_mask,
-                        vjepa_video=training_vjepa,
+                        vjepa_video=batch_vjepa,
                         return_diagnostics=True,
                     )
                     if sequence_decoder == "ctc":
@@ -3025,6 +3156,7 @@ def _fit_shared_categories(
                             text[batch],
                             training_modality_mask,
                             vjepa_video=batch_vjepa,
+                            category="emotion",
                         )
                         logits = model.classification_scorers[category](emotion_query).squeeze(-1)
                     else:
@@ -3079,8 +3211,23 @@ def _fit_shared_categories(
                     raise FloatingPointError(f"Nonfinite loss in epoch {epoch + 1}, {category}")
                 optimizer.zero_grad(set_to_none=True)
                 loss.backward()
-                torch.nn.utils.clip_grad_norm_(clipping_parameters, max_norm=1.0)
+                gradient_norm = torch.nn.utils.clip_grad_norm_(
+                    clipping_parameters, max_norm=1.0, error_if_nonfinite=True
+                )
                 optimizer.step()
+                if training_statistics:
+                    totals["rows"] += len(batch)
+                    totals["batches"] += 1
+                    totals["loss_sum"] += float(loss.detach()) * len(batch)
+                    totals["gradient_norm_sum"] += float(gradient_norm)
+                    totals["clipped_batches"] += int(float(gradient_norm) > 1)
+            if training_statistics:
+                training_totals[category] = {
+                    **totals, "mean_loss": totals["loss_sum"] / totals["rows"],
+                    "mean_gradient_norm": totals["gradient_norm_sum"] / totals["batches"],
+                    "clipped_fraction": totals["clipped_batches"] / totals["batches"],
+                    "seconds": time.monotonic() - category_started,
+                }
 
         report = _shared_validation_report(
             model,
@@ -3095,8 +3242,14 @@ def _fit_shared_categories(
             batch_size=batch_size,
             vjepa_video=vjepa_video,
         )
-        score = _aggregate_validation_accuracy(report)
-        if score > best_score:
+        score = (-1.0, -1.0) if train_on_all_data else _aggregate_validation_accuracy(report)
+        train_eval_report = None
+        if training_statistics:
+            train_eval_report = _shared_validation_report(
+                model, features, ~validation, video, text, modality_mask, option_mask,
+                targets, hyperparameters, batch_size=batch_size, vjepa_video=vjepa_video,
+            )
+        if train_on_all_data or score > best_score:
             best_score = score
             best_state = _capture_module_state(model)
             best_report = deepcopy(report)
@@ -3112,6 +3265,13 @@ def _fit_shared_categories(
                 "cuda_rng_states": torch.cuda.get_rng_state_all() if device == "cuda" else [],
                 "architecture": dict(model.config), "validation_score": score,
                 "validation_report": report,
+                "training_statistics": training_totals if training_statistics else None,
+                "train_eval_report": train_eval_report,
+                "epoch_seconds": time.monotonic() - epoch_started,
+                "learning_rates": [group["lr"] for group in optimizer.param_groups],
+                "cuda_peak_allocated_bytes": (
+                    torch.cuda.max_memory_allocated() if device == "cuda" else None
+                ),
                 "rdrop_weight": rdrop_weight,
                 "action_change": action_change_config,
                 "action_change_state": (
@@ -3134,13 +3294,20 @@ def _fit_shared_categories(
         item.update(
             {
                 "architecture": dict(model.config),
-                "shared_temporal_encoder": sensor_modalities == 0,
-                "independent_sensor_temporal_encoders": sensor_modalities > 0,
+                "shared_temporal_encoder": False,
+                "independent_sensor_temporal_encoders": False,
+                "sensor_temporal_encoder_layers": 0,
+                "cross_attention_streams": 10,
+                "native_stream_windows": [64] * 4 + [32] * 4 + [64] * 2,
                 "shared_temporal_encoders_across_categories": True,
                 "shared_query_decoder": True,
+                "visual_fusion": "ten_attention_branches_four_pairs_then_six_modalities",
+                "vjepa_temporal_alignment": "native_32_no_resampling",
+                "sequence_temporal_encoder": "dilated_depthwise_residual_conv",
+                "sequence_temporal_layers": model.config["sequence_temporal_layers"],
                 "best_epoch": best_epoch,
                 "epochs_trained": epochs_trained,
-                "modality_dropout_probability": MODALITY_DROPOUT_PROBABILITY,
+                "modality_dropout_probability": hyperparameters.get("modality_dropout", MODALITY_DROPOUT_PROBABILITY),
             }
         )
     saved = {
@@ -3148,13 +3315,20 @@ def _fit_shared_categories(
         "state_dict": best_state,
         "architecture": dict(model.config),
         "categories": list(training_indices),
-        "shared_temporal_encoder": sensor_modalities == 0,
-        "independent_sensor_temporal_encoders": sensor_modalities > 0,
+        "shared_temporal_encoder": False,
+        "independent_sensor_temporal_encoders": False,
+        "sensor_temporal_encoder_layers": 0,
+        "cross_attention_streams": 10,
+        "native_stream_windows": [64] * 4 + [32] * 4 + [64] * 2,
         "shared_temporal_encoders_across_categories": True,
         "shared_query_decoder": True,
+        "visual_fusion": "ten_attention_branches_four_pairs_then_six_modalities",
+        "vjepa_temporal_alignment": "native_32_no_resampling",
+        "sequence_temporal_encoder": "dilated_depthwise_residual_conv",
+        "sequence_temporal_layers": model.config["sequence_temporal_layers"],
         "best_epoch": best_epoch,
         "epochs_trained": epochs_trained,
-        "modality_dropout_probability": MODALITY_DROPOUT_PROBABILITY,
+        "modality_dropout_probability": hyperparameters.get("modality_dropout", MODALITY_DROPOUT_PROBABILITY),
     }
     if sequence_decoder == "drop_dtw":
         saved.update({key: hyperparameters[key] for key in (
@@ -3323,6 +3497,215 @@ def _calibrate_shared_multi(
     report["multi"]["calibration"] = deepcopy(calibration)
 
 
+def _prediction_diagnostic_paths(output: Path) -> dict[str, Path]:
+    """Keep review artifacts beside the checkpoint that produced them."""
+    stem = output.with_suffix("")
+    return {
+        "predictions": stem.with_name(stem.name + ".predictions.jsonl"),
+        "metadata": stem.with_name(stem.name + ".predictions.metadata.json"),
+    }
+
+
+def _write_prediction_diagnostics(
+    features: FeatureSet,
+    validations: tuple[np.ndarray, ...],
+    fold_heads: list[dict[str, dict[str, Any]]],
+    hyperparameters: dict[str, float],
+    output: Path,
+) -> None:
+    """Write deterministic, evaluation-mode predictions for training review.
+
+    This deliberately evaluates both each fold's training partition and held-out
+    partition.  It makes fit/generalization gaps inspectable without using
+    dropout-time predictions.  In cross-validation, a row occurs once as
+    validation and once per other fold as training; ``fold`` and ``split`` make
+    that provenance explicit.
+    """
+    if len(validations) != len(fold_heads):
+        raise ValueError("Prediction diagnostics need one saved head per validation fold")
+    paths = _prediction_diagnostic_paths(output)
+    paths["predictions"].parent.mkdir(parents=True, exist_ok=True)
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    video = _normalized_feature_tensor(
+        features.video, device=device, imu_encoder=features.imu_encoder
+    )
+    text = _normalized_feature_tensor(features.text, device=device)
+    modality_mask = torch.from_numpy(features.modality_mask).bool().to(device)
+    vjepa_video = (
+        _normalized_feature_tensor(features.vjepa_video, device=device)
+        if features.vjepa_video is not None
+        else None
+    )
+    metadata = {
+        "format": "cuhkx-stage2-predictions-v1",
+        "checkpoint": str(output),
+        "evaluation_mode": True,
+        "dropout_enabled": False,
+        "modalities": list(features.modalities),
+        "folds": len(validations),
+        "records": "One JSON object per question, fold, and split.",
+        "cross_validation_note": (
+            "With more than one fold, each question appears once in validation and "
+            "in every other fold's training split. Filter split='validation' for OOF metrics."
+        ),
+        "sequence_decoder": fold_heads[0]["shared"]["architecture"].get(
+            "sequence_decoder", "drop_dtw"
+        ),
+        "sequence_hyperparameters": {
+            key: float(hyperparameters[key])
+            for key in (
+                "sequence_match_temperature",
+                "sequence_drop_percentile",
+                "sequence_drop_dtw_temperature",
+            )
+        },
+    }
+    with paths["predictions"].open("w", encoding="utf-8") as stream:
+        for fold, (validation, saved_heads) in enumerate(zip(validations, fold_heads, strict=True)):
+            model = _load_saved_shared_head(saved_heads["shared"]).to(device).eval()
+            for split, selected in (("train", ~validation), ("validation", validation)):
+                for category in TRAINABLE_CATEGORIES:
+                    indices_np = np.flatnonzero((features.categories == category) & selected)
+                    if not len(indices_np):
+                        continue
+                    indices = torch.from_numpy(indices_np).long().to(device)
+                    with torch.inference_mode():
+                        def predict(method):
+                            return _batched_forward(
+                                lambda v, t, m, j: method(v, t, m, vjepa_video=j),
+                                16, video[indices], text[indices], modality_mask[indices],
+                                vjepa_video[indices],
+                            )
+
+                        if category == "multi":
+                            option_logits, cardinality_logits = predict(model.forward_multi)
+                            option_t, count_t = temperature_pair(model.multi_calibration)
+                            set_log_probabilities = _multi_set_log_probabilities(
+                                option_logits / option_t, cardinality_logits / count_t
+                            )
+                            outputs = {
+                                "option_logits": option_logits.cpu().numpy(),
+                                "option_probabilities": (
+                                    set_log_probabilities.exp() @ torch.as_tensor(
+                                        MULTI_SUBSET_MASK, device=device,
+                                        dtype=set_log_probabilities.dtype,
+                                    )
+                                ).cpu().numpy(),
+                                "cardinality_probabilities": torch.softmax(
+                                    cardinality_logits / count_t, dim=1
+                                ).cpu().numpy(),
+                                "set_probabilities": set_log_probabilities.exp().cpu().numpy(),
+                            }
+                        elif category == "sequence":
+                            window_scores = predict(model.forward_sequence)
+                            if model.sequence_decoder == "ctc":
+                                permutation_scores = sequence_ctc_permutation_scores(window_scores)
+                            else:
+                                permutation_scores = _soft_drop_dtw_permutation_scores(
+                                    window_scores,
+                                    match_temperature=hyperparameters["sequence_match_temperature"],
+                                    drop_percentile=hyperparameters["sequence_drop_percentile"],
+                                    drop_dtw_temperature=hyperparameters[
+                                        "sequence_drop_dtw_temperature"
+                                    ],
+                                )
+                            outputs = {
+                                "window_scores": window_scores.cpu().numpy(),
+                                "window_probabilities": torch.softmax(
+                                    window_scores, dim=-1
+                                ).cpu().numpy(),
+                                "permutation_scores": permutation_scores.cpu().numpy(),
+                                "permutation_probabilities": torch.softmax(
+                                    permutation_scores, dim=1
+                                ).cpu().numpy(),
+                            }
+                        else:
+                            logits = predict(
+                                lambda v, t, m, **kw: model.forward_classification(
+                                    category, v, t, m, **kw
+                                )
+                            )
+                            masked_logits = logits.masked_fill(
+                                ~torch.from_numpy(features.option_mask[indices_np]).to(device),
+                                float("-inf"),
+                            )
+                            outputs = {
+                                "option_probabilities": torch.softmax(
+                                    masked_logits, dim=1
+                                ).cpu().numpy()
+                            }
+                    for local, row_index in enumerate(indices_np):
+                        row = {
+                            "fold": fold,
+                            "split": split,
+                            "qa_id": str(features.qa_ids[row_index]),
+                            "recording_id": str(features.paths[row_index]),
+                            "subject": subject_from_path(str(features.paths[row_index])),
+                            "category": category,
+                            "correct_answer": str(features.answers[row_index]),
+                            "available_modalities": [
+                                name for name, available in zip(
+                                    features.modalities,
+                                    features.modality_mask[row_index],
+                                    strict=True,
+                                ) if available
+                            ],
+                        }
+                        if category == "multi":
+                            probabilities = outputs["set_probabilities"][local]
+                            row.update({
+                                "predicted_answer": MULTI_COMBINATION_LABELS[
+                                    int(probabilities.argmax())
+                                ],
+                                "option_logits": outputs["option_logits"][local].tolist(),
+                                "option_probabilities": outputs["option_probabilities"][
+                                    local
+                                ].tolist(),
+                                "cardinality_probabilities": outputs[
+                                    "cardinality_probabilities"
+                                ][local].tolist(),
+                                "predicted_cardinality": int(
+                                    outputs["cardinality_probabilities"][local].argmax() + 1
+                                ),
+                                "set_labels": list(MULTI_COMBINATION_LABELS),
+                                "set_probabilities": probabilities.tolist(),
+                            })
+                        elif category == "sequence":
+                            probabilities = outputs["permutation_probabilities"][local]
+                            labels = list(SEQUENCE_PERMUTATION_LABELS)
+                            row.update({
+                                "predicted_answer": labels[int(probabilities.argmax())],
+                                "sequence_labels": labels,
+                                "permutation_scores": outputs["permutation_scores"][local].tolist(),
+                                "permutation_probabilities": probabilities.tolist(),
+                                "window_labels": list("ABCD") + (
+                                    ["blank"] if model.sequence_decoder == "ctc" else []
+                                ),
+                                "window_action_blank_probabilities": outputs[
+                                    "window_probabilities"
+                                ][local].tolist(),
+                                "window_action_blank_scores": outputs[
+                                    "window_scores"
+                                ][local].tolist(),
+                            })
+                        else:
+                            probabilities = outputs["option_probabilities"][local]
+                            labels = [
+                                letter for letter, present in zip(
+                                    "ABCD", features.option_mask[row_index], strict=True
+                                ) if present
+                            ]
+                            row.update({
+                                "option_labels": labels,
+                                "option_probabilities": [
+                                    float(probabilities["ABCD".index(letter)]) for letter in labels
+                                ],
+                                "predicted_answer": "ABCD"[int(probabilities.argmax())],
+                            })
+                        stream.write(json.dumps(row, separators=(",", ":")) + "\n")
+    paths["metadata"].write_text(json.dumps(metadata, indent=2) + "\n", encoding="utf-8")
+
+
 def train_heads(
     features_path: Path,
     *,
@@ -3445,6 +3828,7 @@ def train_heads(
         "best_hyperparameters": deepcopy(sampled_points[best_trial - 1]),
         "trials": history,
     }
+    diagnostics_paths = _prediction_diagnostic_paths(output)
     checkpoint = {
         "format_version": HEAD_FORMAT_VERSION,
         "dimension": int(features.video.shape[-1]),
@@ -3460,6 +3844,15 @@ def train_heads(
         "heads": best_heads,
         "report": deepcopy(best_report),
         "search": search,
+        "prediction_diagnostics": {
+            "format": "jsonl-v1",
+            "predictions": str(diagnostics_paths["predictions"]),
+            "metadata": str(diagnostics_paths["metadata"]),
+            "description": (
+                "Evaluation-mode train and validation predictions for every selected fold; "
+                "cross-validation training rows intentionally repeat once per fold."
+            ),
+        },
     }
     if selection_report is not None:
         checkpoint["uncalibrated_selection_report"] = selection_report
@@ -3485,6 +3878,13 @@ def train_heads(
             "weighted_out_of_fold_accuracy": best_score[0],
             "macro_out_of_fold_accuracy": best_score[1],
         }
+    _write_prediction_diagnostics(
+        features,
+        validations,
+        best_fold_heads,
+        sampled_points[best_trial - 1],
+        output,
+    )
     output.parent.mkdir(parents=True, exist_ok=True)
     torch.save(checkpoint, output)
     print(
@@ -3748,7 +4148,8 @@ def build_predictions(
     if int(checkpoint["format_version"]) != HEAD_FORMAT_VERSION:
         raise ValueError(
             f"Unsupported Stage 2 head checkpoint: expected format {HEAD_FORMAT_VERSION} "
-            "with independent sensor temporal encoders. Retrain the head using the "
+            "with ten-stream hierarchical attention and twelve-field IMU features. "
+            "Retrain the head using the "
             "existing cached features; old checkpoints are not migrated automatically."
         )
     if int(checkpoint["dimension"]) != features.video.shape[-1]:

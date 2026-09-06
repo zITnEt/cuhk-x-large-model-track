@@ -2,6 +2,13 @@
 
 Local, reproducible workspace for the [Kaggle competition](https://www.kaggle.com/competitions/cuhk-x-competition-large-model-track).
 
+**Current architecture (format 30):** ten independent cross-attention branches at
+native window counts (four IV2 × 64, four V-JEPA2 × 32, IMU × 64, skeleton × 64),
+then four visual-pair fusions and six-modality fusion. Sensor temporal Transformers
+are removed. IMU uses a new cache with magnetic, Euler, quaternion, temperature and
+height inputs. See [the current architecture and training commands](docs/hierarchical-attention.md).
+Older architecture descriptions below document preceding experiments.
+
 The task is video multiple-choice question answering across HAU (action understanding) and HARn (action reasoning). The metric is exact-match overall accuracy. Multi-answer responses are set-matched; temporal-order responses are order-sensitive.
 
 ## Status
@@ -141,6 +148,15 @@ subject-disjoint validation split by default:
   --output artifacts\submissions\stage2.csv
 ```
 
+Every `train-head` run writes two review artifacts beside its checkpoint: a
+`*.predictions.jsonl` ledger and `*.predictions.metadata.json`. The ledger is
+evaluation-mode output (dropout disabled) for both each fold's training rows
+and held-out validation rows. Each record includes question/recording/subject
+metadata, answer probabilities and available modalities; multi rows also carry
+option, cardinality and set probabilities, while sequence rows carry window
+action/blank probabilities and all 24 permutation scores. For cross-validation,
+filter `split == "validation"` to obtain one out-of-fold prediction per question.
+
 Depth, Depth_Color, IR, and Thermal now share the frozen official UniVTG video path: normalized
 start/end time features are appended to each 512-D window, the checkpoint's 514-to-512-to-512
 projector and video token embedding are applied, and its four-layer 512-wide, eight-head temporal
@@ -164,13 +180,14 @@ cross-attention. A differentiable one-sided Drop-DTW program scores every action
 requiring all four actions, allowing actions to span multiple windows, and dropping interspersed
 video windows as background. Following the paper, training minimizes the Drop-DTW alignment cost
 for the labeled action order (`L_dtw`) plus its visual/action clustering regularizer (`L_clust`),
-and uses reversed-timeline augmentation. The clustering term attention-pools one visual vector per
+without reversed-timeline augmentation. The clustering term attention-pools one visual vector per
 action and drives the resulting visual/action correspondence matrix toward the identity. Inference
 evaluates Drop-DTW for all 24 orders and returns the lowest-cost order.
-Head checkpoint format 28 introduces the frozen UniVTG visual temporal encoder while retaining the
-mixed-activation multi-option FFN. Cached feature archives remain compatible, but older heads must be
-retrained; weights are not silently migrated. Inference requires the same verified external UniVTG
-checkpoint because its immutable weights are intentionally not copied into every fold head.
+Head checkpoint format 29 replaces the static V-JEPA scale with a question/category-conditioned,
+availability-aware convex gate. InternVideo2 retains all 64 windows, V-JEPA is linearly aligned from
+32 to 64 windows, and the sequence decoder uses a two-layer dilated temporal residual convolution
+before Drop-DTW or CTC scoring. Cached feature archives remain compatible, but older heads must be
+retrained; weights are not silently migrated.
 The sensor training script uses format-versioned checkpoint paths to preserve previous runs.
 The Kaggle notebook imports the same uploaded source and verifies encoder independence before
 training. See [the Kaggle workflow](kaggle/README.md).

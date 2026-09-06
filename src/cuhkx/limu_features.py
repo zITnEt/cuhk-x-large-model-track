@@ -15,13 +15,18 @@ from tqdm import tqdm
 
 from .data import discover_dataset
 from .limu_bert import DEFAULT_ROOT, UPSTREAM_REVISION, load_encoder, verify_files
-from .sensors import DEVICE_PATTERN, IMU_DEVICE_ORDER, _imu_rows, sensor_unit_path
+from .sensors import DEVICE_PATTERN, IMU_DEVICE_ORDER, sensor_unit_path
 from .stage2 import STAGE2_MULTIMODAL_MODALITIES
 
-IMU_ENCODER = "original_limu_bert_uci_magnetic_v1"
+IMU_ENCODER = "original_limu_bert_uci_orientation_temperature_height_v2"
 EMBED_DIM = 72
 DEVICES = len(IMU_DEVICE_ORDER)
-DEVICE_DIM = EMBED_DIM + 12
+AUX_CHANNELS = (
+    "mag_x", "mag_y", "mag_z", "angle_x", "angle_y", "angle_z",
+    "q0", "q1", "q2", "q3", "temperature", "height",
+)
+AUX_DIM = len(AUX_CHANNELS)
+DEVICE_DIM = EMBED_DIM + AUX_DIM * 2  # 12 values and 12 availability fields
 QUALITY_START = DEVICES * DEVICE_DIM
 PACKED_DIM = QUALITY_START + DEVICES * 2
 SAMPLE_HZ = 20
@@ -49,9 +54,41 @@ def feature_contract(root: Path = DEFAULT_ROOT) -> dict:
         "gyro_scale_from_degrees_per_second": float(np.pi / 180),
         "pooling": "mean_contextual_tokens_in_video_bin",
         "alignment": "normalized_recording_time_bin_centers",
-        "layout": "5x75_limu72_magnetic3_then_5x2_coverage_gap_then_zero_padding",
+        "layout": "5x96_limu72_aux12_valid12_then_5x2_coverage_gap_then_zero_padding",
+        "aux_channels": list(AUX_CHANNELS),
+        "aux_scaling": "mag/100,euler_unwrapped_radians/pi,unit_quaternion,temp/100,height/1000",
+        "missing_aux": "zero_with_per_channel_availability",
         "frozen": True,
     }
+
+
+def _scaled_auxiliary(raw: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Twelve named sensor fields; orientation continuity precedes interpolation."""
+    valid = np.isfinite(raw)
+    values = np.where(valid, raw, 0).astype(np.float32)
+    values[:, :3] /= 100.0
+    for axis in range(3, 6):
+        indices = np.flatnonzero(valid[:, axis])
+        # Do not unwrap across an interval with missing readings.
+        for group in np.split(indices, np.flatnonzero(np.diff(indices) > 1) + 1):
+            values[group, axis] = np.unwrap(np.deg2rad(values[group, axis])) / np.pi
+    q = values[:, 6:10]
+    norms = np.linalg.norm(q, axis=1)
+    q_valid = valid[:, 6:10].all(1) & (norms > 1e-6)
+    valid[:, 6:10] = q_valid[:, None]
+    q[~q_valid] = 0
+    q[q_valid] /= norms[q_valid, None]
+    previous = None
+    for i in np.flatnonzero(q_valid):
+        if previous is None:
+            if q[i, np.argmax(np.abs(q[i]))] < 0:
+                q[i] *= -1
+        elif np.dot(previous, q[i]) < 0:
+            q[i] *= -1
+        previous = q[i].copy()
+    values[:, 10] /= 100.0
+    values[:, 11] /= 1000.0
+    return values, valid.astype(np.float32)
 
 
 def prepare_windows(rows: pd.DataFrame, windows: int) -> list[tuple]:
@@ -67,15 +104,13 @@ def prepare_windows(rows: pd.DataFrame, windows: int) -> list[tuple]:
     rows = rows.copy()
     rows["timestamp"] = pd.to_datetime(rows["time"], errors="coerce", format="mixed")
     rows["device_id"] = rows["device"].astype(str).str.extract(DEVICE_PATTERN, expand=False)
-    # CSV: acceleration 0:3, gyro 3:6, Euler 6:9, Mag 9:12, Quat 12:16, Height 16, Pressure 17
-    columns = [f"value_{i}" for i in range(18)]
+    columns = ["acc_x", "acc_y", "acc_z", "gyro_x", "gyro_y", "gyro_z", *AUX_CHANNELS]
+    for column in columns:
+        if column not in rows:
+            rows[column] = np.nan
     rows[columns] = rows[columns].apply(pd.to_numeric, errors="coerce")
-    
-    # Fill missing Height and Pressure with 0.0
-    rows[["value_16", "value_17"]] = rows[["value_16", "value_17"]].fillna(0.0)
-    
-    rows = rows.dropna(subset=["timestamp", "device_id", *columns])
-    rows = rows[np.isfinite(rows[columns].to_numpy()).all(axis=1)]
+    rows = rows.dropna(subset=["timestamp", "device_id", *columns[:6]])
+    rows = rows[np.isfinite(rows[columns[:6]].to_numpy()).all(axis=1)]
     if rows.empty:
         return []
     origin = int(rows["timestamp"].astype("int64").min())
@@ -88,10 +123,9 @@ def prepare_windows(rows: pd.DataFrame, windows: int) -> list[tuple]:
     tasks = []
     for device_index, device in enumerate(IMU_DEVICE_ORDER):
         selected = rows.loc[rows["device_id"].str.upper() == device]
-        # Average duplicate timestamps, preserving every physical time interval.
-        grouped = selected.groupby("seconds", sort=True)[columns].mean()
-        times = grouped.index.to_numpy(dtype=np.float64)
-        values = grouped.to_numpy(dtype=np.float32)
+        selected = selected.sort_values("seconds")
+        times = selected["seconds"].to_numpy(dtype=np.float64)
+        values = selected[columns].to_numpy(dtype=np.float32)
         if len(times) < 2:
             continue
         values[:, :3] *= 9.80665 / 9.8
@@ -101,6 +135,13 @@ def prepare_windows(rows: pd.DataFrame, windows: int) -> list[tuple]:
             segment_times, segment_values = times[begin:end], values[begin:end]
             if len(segment_times) < 2:
                 continue
+            aux, valid = _scaled_auxiliary(segment_values[:, 6:])
+            combined = np.concatenate([segment_values[:, :6], aux, valid], axis=-1)
+            grouped = pd.DataFrame(combined, index=segment_times).groupby(level=0).mean()
+            segment_times = grouped.index.to_numpy(dtype=np.float64)
+            segment_values = grouped.to_numpy(dtype=np.float32)
+            if len(segment_times) < 2:
+                continue
             grid = segment_times[0] + np.arange(
                 int(np.floor((segment_times[-1] - segment_times[0]) * SAMPLE_HZ)) + 1
             ) / SAMPLE_HZ
@@ -108,8 +149,14 @@ def prepare_windows(rows: pd.DataFrame, windows: int) -> list[tuple]:
                 continue
             sequence = np.stack([
                 np.interp(grid, segment_times, segment_values[:, channel])
-                for channel in range(9)
+                for channel in range(6 + 2 * AUX_DIM)
             ], axis=-1).astype(np.float32)
+            # Interpolated missingness must not invent a valid auxiliary reading.
+            sequence[:, 18:] = (sequence[:, 18:] >= 1 - 1e-6).astype(np.float32)
+            sequence[:, 6:18] *= sequence[:, 18:]
+            q = sequence[:, 12:16]
+            q_norm = np.linalg.norm(q, axis=1, keepdims=True)
+            q /= np.maximum(q_norm, 1e-6)
             covered = np.flatnonzero((centers >= grid[0]) & (centers <= segment_times[-1]))
             for target_index in covered:
                 center = centers[target_index]
@@ -145,9 +192,12 @@ class LimuFeatureExtractor:
         self.device, self.batch_size = device, batch_size
 
     def encode(self, unit: Path, windows: int) -> tuple[np.ndarray, bool]:
+        # Header-based reader handles Chinese/English CSVs and optional telemetry.
+        from .limu_full_imu import read_full_imu_rows
+
         output = np.zeros((windows, 512), dtype=np.float32)
         groups = defaultdict(list)
-        for task in prepare_windows(_imu_rows(unit), windows):
+        for task in prepare_windows(read_full_imu_rows(unit), windows):
             groups[len(task[2])].append(task)
         with torch.inference_mode():
             for tasks in groups.values():
@@ -164,9 +214,16 @@ class LimuFeatureExtractor:
                         output[target, offset:offset + EMBED_DIM] = (
                             embedding[pool].mean(axis=0)
                         )
-                        raw_extra = task[2][pool, 6:18].mean(axis=0)
-                        raw_extra[3:6] /= 100.0  # Scale magnetic field 
-                        output[target, offset + EMBED_DIM:offset + DEVICE_DIM] = raw_extra
+                        aux_valid = task[2][pool, 18:30]
+                        raw_extra = task[2][pool, 6:18].sum(axis=0) / np.maximum(
+                            aux_valid.sum(axis=0), 1
+                        )
+                        q = raw_extra[6:10]
+                        q /= max(float(np.linalg.norm(q)), 1e-6)
+                        output[target, offset + EMBED_DIM:offset + EMBED_DIM + AUX_DIM] = raw_extra
+                        output[target, offset + EMBED_DIM + AUX_DIM:offset + DEVICE_DIM] = (
+                            aux_valid.mean(axis=0)
+                        )
                         quality_start = QUALITY_START + 2 * device
                         output[target, quality_start:quality_start + 2] = quality
         if not np.isfinite(output).all():

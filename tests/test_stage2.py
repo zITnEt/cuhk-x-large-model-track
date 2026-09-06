@@ -1128,7 +1128,7 @@ def test_sequence_head_trains_with_drop_dtw_transformer(tmp_path: Path) -> None:
     assert checkpoint["report"]["sequence"]["clustering_loss"] == (
         "identity_visual_text_correspondence"
     )
-    assert checkpoint["report"]["sequence"]["reversal_probability"] == 0.5
+    assert "reversal_probability" not in checkpoint["report"]["sequence"]
     assert checkpoint["report"]["sequence"]["shared_temporal_encoder"] is False
     assert checkpoint["report"]["sequence"]["window_temporal_encoders"] == 0
     assert checkpoint["report"]["sequence"]["shared_query_decoder"] is True

@@ -22,8 +22,8 @@ paper's action-conditioned attention or replace emotion cross-entropy.
 - All six categories train normally. Only emotion receives the auxiliary term,
   but shared-weight changes can affect the other categories.
 - Inference uses the existing emotion scorer only. Regression parameters are
-  stored separately from the inference state dictionary; current heads use format 28
-  because of the frozen UniVTG visual encoder upgrade.
+  stored separately from the inference state dictionary; current heads use format 29
+  because of the conditioned V-JEPA fusion and full-resolution sequence upgrade.
 
 Implementation: `src/cuhkx/action_change.py`, `action_change_cache.py`,
 `action_change_experiment.py`, and `_fit_shared_categories` in `stage2_head.py`.

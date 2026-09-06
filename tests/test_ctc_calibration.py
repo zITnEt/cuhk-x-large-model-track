@@ -41,7 +41,7 @@ def test_ctc_scores_match_exhaustive_path_sum_and_gold_loss():
     assert torch.isfinite(logits.grad).all() and logits.grad.abs().sum() > 0
 
 
-def test_ctc_reversal_relabeling_and_blank_gaps():
+def test_ctc_option_relabeling_and_blank_gaps():
     order = (2, 0, 3, 1)
     path = [4, 2, 2, 4, 0, 0, 4, 3, 4, 1, 1, 4]
     logits = torch.full((1, len(path), 5), -10.0)
@@ -49,8 +49,6 @@ def test_ctc_reversal_relabeling_and_blank_gaps():
     orders = list(SEQUENCE_PERMUTATIONS)
     scores = sequence_ctc_permutation_scores(logits)
     assert scores.argmax().item() == orders.index(order)
-    reversed_scores = sequence_ctc_permutation_scores(logits.flip(1))
-    assert torch.allclose(reversed_scores[:, head.SEQUENCE_REVERSE_INDEX], scores, atol=1e-4)
     reorder = [2, 0, 3, 1]
     remap = [orders.index(tuple(reorder.index(action) for action in item)) for item in orders]
     relabeled = sequence_ctc_permutation_scores(logits[:, :, reorder + [4]])

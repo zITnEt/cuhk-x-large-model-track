@@ -5,7 +5,7 @@ import math
 import torch
 from torch import nn
 
-from .limu_features import DEVICE_DIM, DEVICES, EMBED_DIM, PACKED_DIM, QUALITY_START
+from .limu_features import AUX_DIM, DEVICE_DIM, DEVICES, EMBED_DIM, PACKED_DIM, QUALITY_START
 
 
 class MagneticResidualAdapter(nn.Module):
@@ -83,7 +83,9 @@ class LimuSensorProjection(nn.Module):
             *packed.shape[:-1], DEVICES, DEVICE_DIM
         )
         embeddings = self.magnetic_adapter(
-            device_features[..., :EMBED_DIM], device_features[..., EMBED_DIM:]
+            device_features[..., :EMBED_DIM],
+            device_features[..., EMBED_DIM:EMBED_DIM + AUX_DIM]
+            * device_features[..., EMBED_DIM + AUX_DIM:DEVICE_DIM],
         )
         quality = packed[..., QUALITY_START:PACKED_DIM].reshape(*packed.shape[:-1], DEVICES, 2)
         return self._fuse_embeddings(embeddings, quality, query)

@@ -17,10 +17,10 @@ import torch
 from torch.nn import functional as F
 
 from .limu_search import atomic_checkpoint, atomic_json, sha256_file
+from .stage2 import SEQUENCE_PERMUTATION_LABELS
 from .stage2_head import (
     HEAD_FORMAT_VERSION,
     SEQUENCE_PAIRWISE_TARGETS,
-    SEQUENCE_REVERSE_INDEX,
     FeatureSet,
     _load_saved_shared_head,
     _normalized_feature_tensor,
@@ -130,15 +130,23 @@ def run_experiment(args: argparse.Namespace) -> dict:
         features.video[selected, :, :features.temporal_windows],
         device=device, imu_encoder=features.imu_encoder,
     )
+    vjepa_video = (
+        _normalized_feature_tensor(features.vjepa_video[selected], device=device)
+        if features.vjepa_video is not None
+        else None
+    )
     text = _normalized_feature_tensor(features.text[selected], device=device)
     mask = torch.as_tensor(features.modality_mask[selected], device=device)
     targets = torch.as_tensor(_sequence_target_indices(features.answers[selected]), device=device)
     qa_ids = features.qa_ids[selected]
+    recording_ids = features.paths[selected]
+    answers = features.answers[selected]
+    available_modalities = features.modality_mask[selected]
+    modality_names = features.modalities
     subjects = np.asarray([subject_from_path(p) for p in features.paths[selected]])
     del features
     train = torch.as_tensor(np.flatnonzero(~validation), device=device)
     valid = torch.as_tensor(np.flatnonzero(validation), device=device)
-    reverse = torch.as_tensor(SEQUENCE_REVERSE_INDEX, device=device)
     saved = checkpoint["heads"]["shared"]
     settings = {key: saved[f"sequence_{key}"] for key in (
         "match_temperature", "drop_percentile", "drop_dtw_temperature"
@@ -156,7 +164,7 @@ def run_experiment(args: argparse.Namespace) -> dict:
         "training_subjects": sorted(set(subjects[~validation])),
         "validation_subjects": sorted(set(subjects[validation])),
         "trainable_parameters": "sequence_* only; shared model frozen in eval mode",
-        "augmentation": "50% synchronized timeline reversal and reversed target",
+        "augmentation": "none",
         "selection": "highest validation exact accuracy, then lowest order cross entropy",
         "caution": "Reuses model-selection validation subjects; not an unbiased test estimate",
     }
@@ -165,10 +173,51 @@ def run_experiment(args: argparse.Namespace) -> dict:
     def evaluate(model, indices):
         with torch.no_grad():
             logits = torch.cat([
-                model.forward_sequence(video[b], text[b], mask[b])
+                model.forward_sequence(
+                    video[b], text[b], mask[b],
+                    vjepa_video=vjepa_video[b] if vjepa_video is not None else None,
+                )
                 for b in indices.split(args.batch_size)
             ])
             return _soft_drop_dtw_permutation_scores(logits, **settings)
+
+    def prediction_records(model, indices, split: str) -> list[dict]:
+        """Evaluation-mode, per-question sequence evidence for training review."""
+        with torch.no_grad():
+            window_logits = torch.cat([
+                model.forward_sequence(
+                    video[batch], text[batch], mask[batch],
+                    vjepa_video=vjepa_video[batch] if vjepa_video is not None else None,
+                )
+                for batch in indices.split(args.batch_size)
+            ])
+            scores = _soft_drop_dtw_permutation_scores(window_logits, **settings)
+            score_probabilities = scores.softmax(dim=1).cpu().tolist()
+            window_probabilities = window_logits.softmax(dim=-1).cpu().tolist()
+            score_values = scores.cpu().tolist()
+        records = []
+        for local, index in enumerate(indices.cpu().tolist()):
+            probabilities = score_probabilities[local]
+            records.append({
+                "split": split,
+                "qa_id": str(qa_ids[index]),
+                "recording_id": str(recording_ids[index]),
+                "subject": str(subjects[index]),
+                "category": "sequence",
+                "correct_answer": str(answers[index]),
+                "available_modalities": [
+                    name for name, available in zip(
+                        modality_names, available_modalities[index], strict=True
+                    ) if available
+                ],
+                "predicted_answer": SEQUENCE_PERMUTATION_LABELS[int(np.argmax(probabilities))],
+                "sequence_labels": list(SEQUENCE_PERMUTATION_LABELS),
+                "permutation_scores": score_values[local],
+                "permutation_probabilities": probabilities,
+                "window_labels": list("ABCD"),
+                "window_action_blank_probabilities": window_probabilities[local],
+            })
+        return records
 
     results = {}
     for name, weight in (("control", 0.0), ("order_contrastive", args.order_weight)):
@@ -189,12 +238,11 @@ def run_experiment(args: argparse.Namespace) -> dict:
         for epoch in range(1, args.epochs + 1):
             total_loss = 0.0
             for batch in train[torch.randperm(len(train), device=device)].split(args.batch_size):
-                batch_video, expected = video[batch].clone(), targets[batch].clone()
-                reversed_rows = torch.rand(len(batch), device=device) < 0.5
-                batch_video[reversed_rows] = batch_video[reversed_rows].flip(2)
-                expected[reversed_rows] = reverse[expected[reversed_rows]]
+                expected = targets[batch]
                 logits, diagnostics = model.forward_sequence(
-                    batch_video, text[batch], mask[batch], return_diagnostics=True,
+                    video[batch], text[batch], mask[batch],
+                    vjepa_video=vjepa_video[batch] if vjepa_video is not None else None,
+                    return_diagnostics=True,
                 )
                 scores = _soft_drop_dtw_permutation_scores(logits, **settings)
                 loss = sequence_order_loss(scores, expected, order_weight=weight)
@@ -226,16 +274,17 @@ def run_experiment(args: argparse.Namespace) -> dict:
         if any(not k.startswith("sequence_") for k in changed):
             raise AssertionError("Fine-tuning changed shared or non-sequence state")
         model.load_state_dict(best_state)
-        valid_scores = evaluate(model, valid)
         result = {"baseline": baseline, "selected_validation": best_metrics,
                   "selected_training": sequence_metrics(evaluate(model, train), targets[train]),
                   "selected_epoch": best_epoch, "changed_parameters": changed, "history": history}
-        # Keep per-question paired predictions local, under the ignored model directory.
+        # Save train and validation evidence with dropout disabled; validation rows
+        # are directly comparable to the selected metric above.
         atomic_json(args.output / f"{name}_predictions.json", {
-            "qa_ids": qa_ids[validation].tolist(), "subjects": subjects[validation].tolist(),
-            "targets": targets[valid].cpu().tolist(),
-            "baseline_predictions": initial_scores.argmax(1).cpu().tolist(),
-            "predictions": valid_scores.argmax(1).cpu().tolist(),
+            "format": "cuhkx-stage2-predictions-v1",
+            "evaluation_mode": True,
+            "dropout_enabled": False,
+            "records": prediction_records(model, train, "train")
+            + prediction_records(model, valid, "validation"),
         })
         output = deepcopy(checkpoint)
         output["heads"]["shared"]["state_dict"] = best_state
