@@ -49,7 +49,7 @@ from .stgcnpp import SKELETON_ENCODER
 from .submission import build_submission, validate_frame
 
 FEATURE_FORMAT_VERSION = 7
-HEAD_FORMAT_VERSION = 30
+HEAD_FORMAT_VERSION = 31
 MEDIA_CACHE_FORMAT_VERSION = 2
 PACKED_IMU_ENCODERS = (IMU_ENCODER, FULL_IMU_ENCODER)
 DEFAULT_SEARCH_POINTS = 50
@@ -158,6 +158,7 @@ SEQUENCE_DROP_DTW_TEMPERATURE = 0.1
 SEQUENCE_DROP_PERCENTILE = 30.0
 SEQUENCE_CLUSTER_TEMPERATURE = 0.1
 SEQUENCE_PAIRWISE_TEMPERATURE = 1.0
+DEFAULT_SEQUENCE_PAIRWISE_LOSS_WEIGHT = 0.1
 TRAINABLE_CATEGORIES = (
     "single",
     "multi",
@@ -2206,6 +2207,42 @@ def _numpy_drop_dtw_permutation_scores(
     return scores
 
 
+def sequence_pairwise_loss(
+    window_scores: torch.Tensor,
+    target_indices: torch.Tensor,
+    *,
+    temperature: float = SEQUENCE_PAIRWISE_TEMPERATURE,
+    pairwise_temperature: float = SEQUENCE_PAIRWISE_TEMPERATURE,
+) -> torch.Tensor:
+    """Training-only order BCE from expected action times; the CTC blank is ignored.
+
+    Times use native window indices (0..T-1), matching the existing pairwise utility.
+    A positive right-minus-left logit means that left occurs before right.
+    """
+    if (window_scores.ndim != 3 or window_scores.shape[-1] != 5
+            or window_scores.shape[0] == 0 or window_scores.shape[1] < 4):
+        raise ValueError("Pairwise sequence loss expects nonempty [B,T,5], T >= 4")
+    if (not np.isfinite(temperature) or temperature <= 0
+            or not np.isfinite(pairwise_temperature) or pairwise_temperature <= 0):
+        raise ValueError("Pairwise temperatures must be finite and positive")
+    if (target_indices.shape != (window_scores.shape[0],) or target_indices.dtype != torch.long
+            or ((target_indices < 0) | (target_indices >= len(SEQUENCE_PAIRWISE_TARGETS))).any()):
+        raise ValueError("Pairwise targets must be int64 permutation indices [B] in 0..23")
+    actions = window_scores[..., :4]
+    if not torch.isfinite(actions).all():
+        raise ValueError("Pairwise action logits must be finite")
+    timestamps = torch.arange(actions.shape[1], device=actions.device, dtype=actions.dtype)
+    expected_times = (torch.softmax(actions / temperature, dim=1)
+                      * timestamps[None, :, None]).sum(dim=1)
+    logits = torch.stack([
+        (expected_times[:, right] - expected_times[:, left]) / pairwise_temperature
+        for left, right in SEQUENCE_OPTION_PAIRS
+    ], dim=1)
+    targets = torch.as_tensor(SEQUENCE_PAIRWISE_TARGETS, device=actions.device,
+                              dtype=actions.dtype)[target_indices.to(actions.device)]
+    return torch.nn.functional.binary_cross_entropy_with_logits(logits, targets)
+
+
 def _sequence_pairwise_accuracy(
     window_logits: torch.Tensor,
     target_indices: torch.Tensor,
@@ -2919,6 +2956,19 @@ def _fit_shared_categories(
     Action-change regression uses a separate training-only scorer. Passing its
     cache with weight zero runs the matched CE control. It is not mixed with R-Drop.
     """
+    pairwise_weight = hyperparameters.get(
+        "sequence_pairwise_loss_weight",
+        DEFAULT_SEQUENCE_PAIRWISE_LOSS_WEIGHT if sequence_decoder == "ctc" else 0.0,
+    )
+    if not np.isfinite(pairwise_weight) or pairwise_weight < 0:
+        raise ValueError("Sequence pairwise loss weight must be finite and nonnegative")
+    if sequence_decoder != "ctc" and pairwise_weight != 0:
+        raise ValueError("The pairwise auxiliary experiment requires CTC")
+    if resume_state is not None:
+        if resume_state["architecture"].get("architecture_version") != HEAD_FORMAT_VERSION:
+            raise ValueError("Cannot resume an old checkpoint; Format-31 architecture is required")
+        if resume_state.get("sequence_pairwise_loss_weight") != pairwise_weight:
+            raise ValueError("Cannot resume with a different sequence pairwise loss weight")
     if (resume_state is not None
             and resume_state["architecture"].get("sequence_decoder", "drop_dtw")
             != sequence_decoder):
@@ -3090,7 +3140,9 @@ def _fit_shared_categories(
                 batch = shuffled[start : start + batch_size]
                 training_modality_mask = _modality_dropout(
                     modality_mask[batch],
-                    probability=hyperparameters.get("modality_dropout", MODALITY_DROPOUT_PROBABILITY),
+                    probability=hyperparameters.get(
+                        "modality_dropout", MODALITY_DROPOUT_PROBABILITY
+                    ),
                 )
                 batch_vjepa = vjepa_video[batch] if vjepa_video is not None else None
                 if category == "multi":
@@ -3132,7 +3184,15 @@ def _fit_shared_categories(
                         return_diagnostics=True,
                     )
                     if sequence_decoder == "ctc":
-                        loss = sequence_ctc_loss(window_scores, expected)
+                        ctc_loss = sequence_ctc_loss(window_scores, expected)
+                        pairwise_loss = sequence_pairwise_loss(window_scores, expected)
+                        loss = ctc_loss + pairwise_weight * pairwise_loss
+                        if training_statistics:
+                            for key, component in (("ctc_loss_sum", ctc_loss),
+                                                   ("pairwise_loss_sum", pairwise_loss)):
+                                totals[key] = (
+                                    totals.get(key, 0.0) + float(component.detach()) * len(batch)
+                                )
                     else:
                         dtw_loss = _sequence_drop_dtw_loss(
                             window_scores,
@@ -3228,6 +3288,15 @@ def _fit_shared_categories(
                     "clipped_fraction": totals["clipped_batches"] / totals["batches"],
                     "seconds": time.monotonic() - category_started,
                 }
+                if category == "sequence" and sequence_decoder == "ctc":
+                    training_totals[category].update(
+                        ctc_loss=totals["ctc_loss_sum"] / totals["rows"],
+                        pairwise_loss=totals["pairwise_loss_sum"] / totals["rows"],
+                        weighted_pairwise_loss=(
+                            pairwise_weight * totals["pairwise_loss_sum"] / totals["rows"]
+                        ),
+                        total_sequence_loss=totals["loss_sum"] / totals["rows"],
+                    )
 
         report = _shared_validation_report(
             model,
@@ -3242,6 +3311,11 @@ def _fit_shared_categories(
             batch_size=batch_size,
             vjepa_video=vjepa_video,
         )
+        if "sequence" in report and sequence_decoder == "ctc":
+            report["sequence"].update(
+                training_objective="ctc_plus_expected_time_pairwise_bce",
+                sequence_pairwise_loss_weight=float(pairwise_weight),
+            )
         score = (-1.0, -1.0) if train_on_all_data else _aggregate_validation_accuracy(report)
         train_eval_report = None
         if training_statistics:
@@ -3249,6 +3323,11 @@ def _fit_shared_categories(
                 model, features, ~validation, video, text, modality_mask, option_mask,
                 targets, hyperparameters, batch_size=batch_size, vjepa_video=vjepa_video,
             )
+            if "sequence" in train_eval_report and sequence_decoder == "ctc":
+                train_eval_report["sequence"].update(
+                    training_objective="ctc_plus_expected_time_pairwise_bce",
+                    sequence_pairwise_loss_weight=float(pairwise_weight),
+                )
         if train_on_all_data or score > best_score:
             best_score = score
             best_state = _capture_module_state(model)
@@ -3273,6 +3352,7 @@ def _fit_shared_categories(
                     torch.cuda.max_memory_allocated() if device == "cuda" else None
                 ),
                 "rdrop_weight": rdrop_weight,
+                "sequence_pairwise_loss_weight": float(pairwise_weight),
                 "action_change": action_change_config,
                 "action_change_state": (
                     _capture_module_state(change_scorer) if change_scorer is not None else None
@@ -3298,6 +3378,8 @@ def _fit_shared_categories(
                 "independent_sensor_temporal_encoders": False,
                 "sensor_temporal_encoder_layers": 0,
                 "cross_attention_streams": 10,
+                "cross_attention_unique_modules_per_block": 4,
+                "cross_attention_sharing": "backbone",
                 "native_stream_windows": [64] * 4 + [32] * 4 + [64] * 2,
                 "shared_temporal_encoders_across_categories": True,
                 "shared_query_decoder": True,
@@ -3307,11 +3389,14 @@ def _fit_shared_categories(
                 "sequence_temporal_layers": model.config["sequence_temporal_layers"],
                 "best_epoch": best_epoch,
                 "epochs_trained": epochs_trained,
-                "modality_dropout_probability": hyperparameters.get("modality_dropout", MODALITY_DROPOUT_PROBABILITY),
+                "modality_dropout_probability": hyperparameters.get(
+                    "modality_dropout", MODALITY_DROPOUT_PROBABILITY
+                ),
             }
         )
     saved = {
         "decoder": "shared_category_mist",
+        "sequence_pairwise_loss_weight": float(pairwise_weight),
         "state_dict": best_state,
         "architecture": dict(model.config),
         "categories": list(training_indices),
@@ -3319,6 +3404,8 @@ def _fit_shared_categories(
         "independent_sensor_temporal_encoders": False,
         "sensor_temporal_encoder_layers": 0,
         "cross_attention_streams": 10,
+        "cross_attention_unique_modules_per_block": 4,
+        "cross_attention_sharing": "backbone",
         "native_stream_windows": [64] * 4 + [32] * 4 + [64] * 2,
         "shared_temporal_encoders_across_categories": True,
         "shared_query_decoder": True,
@@ -3328,7 +3415,9 @@ def _fit_shared_categories(
         "sequence_temporal_layers": model.config["sequence_temporal_layers"],
         "best_epoch": best_epoch,
         "epochs_trained": epochs_trained,
-        "modality_dropout_probability": hyperparameters.get("modality_dropout", MODALITY_DROPOUT_PROBABILITY),
+        "modality_dropout_probability": hyperparameters.get(
+            "modality_dropout", MODALITY_DROPOUT_PROBABILITY
+        ),
     }
     if sequence_decoder == "drop_dtw":
         saved.update({key: hyperparameters[key] for key in (
@@ -4020,6 +4109,12 @@ def _apply_saved_sequence_head(
 def _load_saved_shared_head(saved: dict[str, Any]) -> SharedCategoryMISTHead:
     if saved.get("decoder") != "shared_category_mist":
         raise ValueError("Checkpoint does not contain the shared category MIST model")
+    if saved.get("architecture", {}).get("architecture_version") != HEAD_FORMAT_VERSION:
+        raise ValueError(
+            "Incompatible shared head: Format-31 shared retrieval/cardinality "
+            "architecture required; "
+            "Format-30 checkpoints must use their original source"
+        )
     model = SharedCategoryMISTHead(**dict(saved["architecture"]))
     model.load_state_dict(saved["state_dict"], strict=True)
     temperature_pair(saved.get("multi_calibration"))
@@ -4148,7 +4243,7 @@ def build_predictions(
     if int(checkpoint["format_version"]) != HEAD_FORMAT_VERSION:
         raise ValueError(
             f"Unsupported Stage 2 head checkpoint: expected format {HEAD_FORMAT_VERSION} "
-            "with ten-stream hierarchical attention and twelve-field IMU features. "
+            "with backbone-shared attention and the expanded cardinality MLP. "
             "Retrain the head using the "
             "existing cached features; old checkpoints are not migrated automatically."
         )

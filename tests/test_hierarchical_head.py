@@ -54,7 +54,7 @@ def test_native_attention_lengths_gradient_and_no_sensor_transformers():
     torch.nn.functional.cross_entropy(out, torch.tensor([0, 1])).backward()
     assert observed == [64] * 4 + [32] * 4 + [64] * 2
     for block in m.query_decoder:
-        assert len(block.cross_attention) == 10
+        assert len(block.cross_attention) == 4
         for attention in block.cross_attention:
             assert attention.in_proj_weight.grad.abs().sum() > 0
     grad = m.limu_projection.magnetic_adapter.extra_projection.weight.grad
@@ -140,6 +140,7 @@ def test_auxiliary_fields_angles_quaternion_and_missing_height():
 
 def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch):
     import json
+    from copy import deepcopy
 
     from cuhkx import stage2_head as head
 
@@ -190,6 +191,11 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
     )
     assert progress[0]["train_eval_report"]
     assert progress[0]["training_statistics"]
+    sequence_stats = progress[0]["training_statistics"]["sequence"]
+    assert sequence_stats["total_sequence_loss"] == pytest.approx(
+        sequence_stats["ctc_loss"] + 0.1 * sequence_stats["pairwise_loss"], rel=1e-5
+    )
+    assert progress[0]["sequence_pairwise_loss_weight"] == 0.1
     assert set(report) == set(head.TRAINABLE_CATEGORIES)
     head._write_prediction_diagnostics(
         features, (validation,), [saved], params, tmp_path / "smoke.pt"
@@ -209,9 +215,15 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
     assert stats["train"]["rows"] == n // 2
     all_progress = []
     all_heads, all_report = head._fit_shared_categories(
-        features, np.zeros(n, dtype=bool), epochs=2, hyperparameters=params,
-        batch_size=2, sequence_decoder="ctc", training_statistics=True,
-        train_on_all_data=True, epoch_callback=all_progress.append,
+        features,
+        np.zeros(n, dtype=bool),
+        epochs=2,
+        hyperparameters=params,
+        batch_size=2,
+        sequence_decoder="ctc",
+        training_statistics=True,
+        train_on_all_data=True,
+        epoch_callback=lambda p: all_progress.append(deepcopy(p)),
     )
     assert all_report == {}
     assert all_heads["shared"]["best_epoch"] == 2
@@ -219,3 +231,163 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
     assert all_progress[-1]["validation_report"] == {}
     for name, value in all_heads["shared"]["state_dict"].items():
         torch.testing.assert_close(value.cpu(), all_progress[-1]["model_state"][name].cpu())
+    resumed, _ = head._fit_shared_categories(
+        features,
+        np.zeros(n, dtype=bool),
+        epochs=2,
+        hyperparameters=params,
+        batch_size=2,
+        sequence_decoder="ctc",
+        training_statistics=True,
+        train_on_all_data=True,
+        resume_state=all_progress[0],
+    )
+    for name, value in all_heads["shared"]["state_dict"].items():
+        torch.testing.assert_close(value, resumed["shared"]["state_dict"][name], atol=0, rtol=0)
+    with pytest.raises(ValueError, match="different sequence pairwise loss weight"):
+        head._fit_shared_categories(
+            features,
+            validation,
+            epochs=2,
+            sequence_decoder="ctc",
+            hyperparameters={**params, "sequence_pairwise_loss_weight": 0.2},
+            resume_state=all_progress[0],
+        )
+    with pytest.raises(ValueError, match="Format-31"):
+        old_resume = deepcopy(all_progress[0])
+        old_resume["architecture"].pop("architecture_version")
+        head._fit_shared_categories(
+            features,
+            validation,
+            epochs=2,
+            hyperparameters=params,
+            sequence_decoder="ctc",
+            resume_state=old_resume,
+        )
+
+
+def test_pairwise_auxiliary_alone_backpropagates_into_active_sequence_model():
+    from cuhkx.stage2_head import sequence_pairwise_loss
+
+    m = model()
+    v, t, mask, vj = inputs()
+    scores = m.forward_sequence(v, t, mask, vjepa_video=vj)
+    sequence_pairwise_loss(scores, torch.tensor([0, 23])).backward()
+    assert m.sequence_alignment_key.weight.grad.abs().sum() > 0
+    assert m.query_decoder[0].cross_attention[0].in_proj_weight.grad.abs().sum() > 0
+    for p in m.sequence_blank_scorer.parameters():
+        assert p.grad is None or not p.grad.any()
+
+
+def test_backbone_sharing_identity_and_independent_projections_blocks():
+    m = model()
+    groups = []
+    for block in m.query_decoder:
+        attentions = [block.cross_attention_for_stream(i) for i in range(10)]
+        assert len({id(a) for a in attentions}) == 4
+        assert all(a is attentions[0] for a in attentions[:4])
+        assert all(a is attentions[4] for a in attentions[4:8])
+        assert (
+            len({id(a) for a in (attentions[0], attentions[4], attentions[8], attentions[9])}) == 4
+        )
+        groups.append({id(p) for a in block.cross_attention for p in a.parameters()})
+        assert (
+            len(
+                [
+                    a
+                    for a in block.cross_attention.modules()
+                    if isinstance(a, torch.nn.MultiheadAttention)
+                ]
+            )
+            == 4
+        )
+        assert len(block.memory_norms) == 10 and len(block.pair_fusions) == 4
+    assert not groups[0] & groups[1]
+    assert len({id(p[1].weight) for p in m.stream_projections}) == 8
+    assert m.modality_embedding.shape == (10, 16)
+    assert len(m.query_decoder) == 2
+
+
+@pytest.mark.parametrize("stream_index", range(8))
+@pytest.mark.parametrize("block_index", range(2))
+def test_each_visual_stream_alone_drives_its_shared_retrieval_gradient(stream_index, block_index):
+    m = model()
+    block = m.query_decoder[block_index]
+    streams = [torch.randn(2, n, 16, requires_grad=True) for n in [64] * 4 + [32] * 4 + [64] * 2]
+    weights = [torch.zeros(2, s.shape[1]) for s in streams]
+    weights[stream_index].fill_(1)
+    query = torch.randn(2, 4, 16)
+    result, _, _ = block(query, streams, weights, torch.randn(2, 16))
+    result.square().mean().backward()
+    attention = block.cross_attention_for_stream(stream_index)
+    assert attention.in_proj_weight.grad.abs().sum() > 0
+    assert streams[stream_index].grad.abs().sum() > 0
+    for i, stream in enumerate(streams):
+        if i != stream_index:
+            assert stream.grad is None or not stream.grad.any()
+
+
+def test_expanded_multi_cardinality_shapes_gradients_and_set_equivariance():
+    from cuhkx.stage2_head import MULTI_COMBINATION_LABELS, _multi_set_log_probabilities
+
+    m = model()
+    v, t, mask, vj = inputs()
+    option, count = m.forward_multi(v, t, mask, vjepa_video=vj)
+    assert option.shape == count.shape == (2, 4)
+    assert [
+        (a.in_features, a.out_features)
+        for a in m.multi_cardinality_phi
+        if isinstance(a, torch.nn.Linear)
+    ] == [(17, 256), (256, 128), (128, 128)]
+    assert [
+        (a.in_features, a.out_features)
+        for a in m.multi_cardinality_rho
+        if isinstance(a, torch.nn.Linear)
+    ] == [(256, 256), (256, 128), (128, 4)]
+    assert m.multi_cardinality_rho[0].normalized_shape == (256,)
+    permutation = [2, 0, 3, 1]
+    po, pc = m.forward_multi(v, t[:, permutation], mask, vjepa_video=vj)
+    torch.testing.assert_close(po, option[:, permutation], atol=2e-6, rtol=2e-5)
+    torch.testing.assert_close(pc, count, atol=2e-6, rtol=2e-5)
+    sets = _multi_set_log_probabilities(option, count)
+    psets = _multi_set_log_probabilities(po, pc)
+    mapped = [
+        MULTI_COMBINATION_LABELS.index(
+            "".join(sorted("ABCD"[permutation["ABCD".index(c)]] for c in label))
+        )
+        for label in MULTI_COMBINATION_LABELS
+    ]
+    torch.testing.assert_close(psets, sets[:, mapped], atol=2e-6, rtol=2e-5)
+    assert sets.shape == (2, 15)
+    torch.testing.assert_close(sets.exp().sum(-1), torch.ones(2))
+    torch.nn.functional.nll_loss(sets, torch.tensor([0, 7])).backward()
+    for module in (m.multi_cardinality_phi, m.multi_cardinality_rho):
+        assert all(p.grad is not None and p.grad.abs().sum() > 0 for p in module.parameters())
+
+
+def test_format30_rejected_and_format31_strict_roundtrip(tmp_path):
+    import json
+
+    m = model()
+    config = dict(m.config)
+    del config["architecture_version"]
+    with pytest.raises(ValueError, match="Format-30"):
+        _load_saved_shared_head(
+            {
+                "decoder": "shared_category_mist",
+                "architecture": config,
+                "state_dict": m.state_dict(),
+            }
+        )
+    path = tmp_path / "format31.pt"
+    torch.save(
+        {"decoder": "shared_category_mist", "architecture": m.config, "state_dict": m.state_dict()},
+        path,
+    )
+    restored = _load_saved_shared_head(torch.load(path, weights_only=True))
+    v, t, mask, vj = inputs()
+    torch.testing.assert_close(
+        m.forward_multi(v, t, mask, vjepa_video=vj),
+        restored.forward_multi(v, t, mask, vjepa_video=vj),
+    )
+    assert json.loads(json.dumps(restored.config))["architecture_version"] == 31

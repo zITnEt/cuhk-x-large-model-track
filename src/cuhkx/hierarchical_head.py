@@ -45,6 +45,9 @@ class EvidenceFusion(nn.Module):
 
 
 class HierarchicalDecoderBlock(nn.Module):
+    # Ten retrieval calls remain independent; only the backbone-specific rule is shared.
+    STREAM_ATTENTION_GROUPS = (0, 0, 0, 0, 1, 1, 1, 1, 2, 3)
+
     def __init__(self, hidden, heads, dropout):
         super().__init__()
         self.action_norm = nn.LayerNorm(hidden)
@@ -56,7 +59,7 @@ class HierarchicalDecoderBlock(nn.Module):
         self.cross_attention = nn.ModuleList(
             [
                 nn.MultiheadAttention(hidden, heads, dropout=dropout, batch_first=True)
-                for _ in range(10)
+                for _ in range(4)
             ]
         )
         self.pair_fusions = nn.ModuleList([EvidenceFusion(hidden, 2) for _ in range(4)])
@@ -69,6 +72,9 @@ class HierarchicalDecoderBlock(nn.Module):
             nn.Linear(hidden * 4, hidden),
         )
         self.dropout = nn.Dropout(dropout)
+
+    def cross_attention_for_stream(self, stream_index):
+        return self.cross_attention[self.STREAM_ATTENTION_GROUPS[stream_index]]
 
     def forward(self, query, streams, token_weights, category):
         original_shape = query.shape
@@ -87,9 +93,10 @@ class HierarchicalDecoderBlock(nn.Module):
         query = query.reshape(query.shape[0], -1, query.shape[-1])
         q = self.query_norm(query)
         retrieved, available = [], []
-        for attention, norm, stream, weights in zip(
-            self.cross_attention, self.memory_norms, streams, token_weights, strict=True
+        for stream_index, (norm, stream, weights) in enumerate(
+            zip(self.memory_norms, streams, token_weights, strict=True)
         ):
+            attention = self.cross_attention_for_stream(stream_index)
             valid = weights > 0
             present = valid.any(-1)
             safe = valid.clone()
@@ -144,10 +151,15 @@ class SharedCategoryMISTHead(nn.Module):
         skeleton_encoder="handcrafted",
         sequence_decoder="ctc",
         sequence_temporal_layers=2,
+        architecture_version=31,
     ):
         super().__init__()
         from .stage2_head import TRAINABLE_CATEGORIES, DilatedTemporalSequenceEncoder
 
+        if architecture_version != 31:
+            raise ValueError(
+                "This head requires Format-31 shared retrieval and expanded cardinality"
+            )
         if (input_dimension, modalities, sensor_modalities) != (512, 6, 2):
             raise ValueError("Hierarchical head requires four visual streams, IMU and skeleton")
         if imu_encoder != IMU_ENCODER:
@@ -173,6 +185,7 @@ class SharedCategoryMISTHead(nn.Module):
             skeleton_encoder=skeleton_encoder,
             sequence_decoder=sequence_decoder,
             sequence_temporal_layers=sequence_temporal_layers,
+            architecture_version=architecture_version,
         )
         self.sequence_decoder = sequence_decoder
         self.skeleton_encoder = skeleton_encoder
@@ -212,10 +225,23 @@ class SharedCategoryMISTHead(nn.Module):
         self.multi_option_scorer = nn.Linear(hidden_dimension, 1)
         self.multi_evidence_norm = nn.LayerNorm(hidden_dimension)
         self.multi_cardinality_phi = nn.Sequential(
-            nn.Linear(hidden_dimension + 1, 64), nn.GELU(), nn.Dropout(dropout), nn.Linear(64, 64)
+            nn.Linear(hidden_dimension + 1, 256),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(256, 128),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(128, 128),
         )
         self.multi_cardinality_rho = nn.Sequential(
-            nn.LayerNorm(128), nn.Linear(128, 64), nn.GELU(), nn.Dropout(dropout), nn.Linear(64, 4)
+            nn.LayerNorm(256),
+            nn.Linear(256, 256),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(256, 128),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(128, 4),
         )
         self.sequence_memory_norm = nn.LayerNorm(hidden_dimension)
         self.sequence_alignment_query = nn.Linear(hidden_dimension, hidden_dimension, bias=False)

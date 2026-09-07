@@ -2,7 +2,12 @@
 
 Local, reproducible workspace for the [Kaggle competition](https://www.kaggle.com/competitions/cuhk-x-competition-large-model-track).
 
-**Current architecture (format 30):** ten independent cross-attention branches at
+**Current experiment (format 31):** ten separate memories retrieved through four
+backbone-specific cross-attention modules per decoder block (eight modules total),
+a training-only pairwise ordering loss added to CTC, and a larger multi-cardinality
+MLP. See [the controlled configuration-27 experiment](docs/shared-retrieval-pairwise-multi-mlp.md).
+
+**Preceding architecture (format 30):** ten independent cross-attention branches at
 native window counts (four IV2 × 64, four V-JEPA2 × 32, IMU × 64, skeleton × 64),
 then four visual-pair fusions and six-modality fusion. Sensor temporal Transformers
 are removed. IMU uses a new cache with magnetic, Euler, quaternion, temperature and
