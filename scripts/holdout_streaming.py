@@ -58,11 +58,13 @@ def raw_array(archive, name, destination):
 
 
 class FeatureBank:
-    def __init__(self, array, device, indices=None):
+    def __init__(self, array, device, indices=None, *, normalizer=None, imu_encoder="handcrafted"):
         self.array = array
         self.device = torch.device(device)
         self.indices = np.arange(array.shape[0]) if indices is None else indices
         self.shape = (len(self.indices), *array.shape[1:])
+        self.normalizer = normalizer
+        self.imu_encoder = imu_encoder
 
     def __getitem__(self, index):
         if isinstance(index, torch.Tensor):
@@ -70,11 +72,20 @@ class FeatureBank:
         selected = self.indices[index]
         if np.ndim(selected) != 1:
             raise ValueError("FeatureBank expects a batch index, not a scalar")
-        return FeatureBank(self.array, self.device, selected)
+        return FeatureBank(
+            self.array,
+            self.device,
+            selected,
+            normalizer=self.normalizer,
+            imu_encoder=self.imu_encoder,
+        )
 
     def materialize(self):
         # Advanced indexing copies only this batch, never the whole category.
-        return torch.from_numpy(np.asarray(self.array[self.indices])).to(self.device)
+        batch = np.asarray(self.array[self.indices])
+        if self.normalizer is not None:
+            return self.normalizer(batch, device=self.device, imu_encoder=self.imu_encoder)
+        return torch.from_numpy(batch).to(self.device)
 
 
 def normalized_bank(values, device, imu_encoder, original, cache):
@@ -84,7 +95,8 @@ def normalized_bank(values, device, imu_encoder, original, cache):
     if not destination.exists():
         required = int(np.prod(values.shape)) * 4
         if shutil.disk_usage(cache).free < required + 2 * 1024**3:
-            raise OSError("Insufficient disk space for normalized streaming features")
+            print("Normalizing selected batches on demand; no second disk cache is created.", flush=True)
+            return FeatureBank(values, device, normalizer=original, imu_encoder=imu_encoder)
         temporary = destination.with_suffix(".tmp.npy")
         target = np.lib.format.open_memmap(
             temporary, mode="w+", dtype=np.float32, shape=values.shape

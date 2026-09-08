@@ -1,0 +1,1 @@
+{"id": "zafarnematov/cuhkx-vjepa-full-training", "title": "CUHKX VJEPA Full Training", "code_file": "train_vjepa.ipynb", "language": "python", "kernel_type": "notebook", "is_private": "true", "enable_gpu": "true", "enable_internet": "true", "machine_shape": "NvidiaTeslaT4", "dataset_sources": ["zafarnematov/cuhkx-limu9-training-assets", "zafarnematov/cuhkx-vjepa-features"]}

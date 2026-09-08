@@ -1,0 +1,17 @@
+{
+  "id": "zafarnematov/cuhkx-vjepa-extract",
+  "title": "cuhkx vjepa extract",
+  "code_file": "extract_vjepa.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_internet": "true",
+  "machine_shape": "NvidiaTeslaT4",
+  "dataset_sources": [],
+  "competition_sources": [
+    "cuhk-x-competition-large-model-track"
+  ],
+  "kernel_sources": [],
+  "model_sources": []
+}
