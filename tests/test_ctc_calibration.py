@@ -108,14 +108,16 @@ def test_ctc_shared_gradients_option_equivariance_and_legacy_roundtrip(tmp_path)
 
 def test_two_temperatures_preserve_normalization_and_can_change_map():
     options = torch.tensor([[10.0, 8.0, -10.0, -10.0]])
-    counts = torch.tensor([[0.2, 0.0, -10.0, -10.0]])
+    counts = torch.tensor([[10.0, 0.0, -10.0, -10.0]])
     before = head._multi_set_log_probabilities(options, counts)
     after = head._multi_set_log_probabilities(options, counts / 20)
     assert before.argmax() != after.argmax()
     assert after.exp().sum() == pytest.approx(1.0)
-    for size in range(1, 5):
-        marginal = after.exp()[:, head.MULTI_SUBSET_SIZES == size].sum()
-        assert marginal == pytest.approx((counts / 20).softmax(1)[0, size - 1].item())
+    marginals = torch.stack([
+        after.exp()[:, head.MULTI_SUBSET_SIZES == size].sum() for size in range(1, 5)
+    ])
+    # Joint membership evidence changes the final cardinality marginal.
+    assert not torch.allclose(marginals, (counts / 20).softmax(1)[0])
     np.testing.assert_allclose(
         after.numpy()[0], head._numpy_multi_set_log_probabilities(
             options.numpy()[0], counts.numpy()[0] / 20

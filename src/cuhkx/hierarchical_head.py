@@ -7,6 +7,7 @@ import math
 import torch
 from torch import nn
 
+from .joint_multi import cardinality_features, cardinality_head
 from .limu_features import IMU_ENCODER
 from .sensor_fusion import LimuSensorProjection
 from .stage2 import SINGLE_CHOICE_CATEGORIES
@@ -152,6 +153,7 @@ class SharedCategoryMISTHead(nn.Module):
         sequence_decoder="ctc",
         sequence_temporal_layers=2,
         architecture_version=31,
+        multi_formulation="joint_15_set_v1",
     ):
         super().__init__()
         from .stage2_head import TRAINABLE_CATEGORIES, DilatedTemporalSequenceEncoder
@@ -187,6 +189,9 @@ class SharedCategoryMISTHead(nn.Module):
             sequence_temporal_layers=sequence_temporal_layers,
             architecture_version=architecture_version,
         )
+        if multi_formulation != "joint_15_set_v1":
+            raise ValueError("This branch requires joint_15_set_v1 Multi prediction")
+        self.config["multi_formulation"] = multi_formulation
         self.sequence_decoder = sequence_decoder
         self.skeleton_encoder = skeleton_encoder
         self.multi_calibration = None
@@ -223,26 +228,7 @@ class SharedCategoryMISTHead(nn.Module):
             {c: nn.Linear(hidden_dimension, 1) for c in SINGLE_CHOICE_CATEGORIES}
         )
         self.multi_option_scorer = nn.Linear(hidden_dimension, 1)
-        self.multi_evidence_norm = nn.LayerNorm(hidden_dimension)
-        self.multi_cardinality_phi = nn.Sequential(
-            nn.Linear(hidden_dimension + 1, 256),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(256, 128),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(128, 128),
-        )
-        self.multi_cardinality_rho = nn.Sequential(
-            nn.LayerNorm(256),
-            nn.Linear(256, 256),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(256, 128),
-            nn.GELU(),
-            nn.Dropout(dropout),
-            nn.Linear(128, 4),
-        )
+        self.multi_cardinality_rho = cardinality_head(hidden_dimension, dropout)
         self.sequence_memory_norm = nn.LayerNorm(hidden_dimension)
         self.sequence_alignment_query = nn.Linear(hidden_dimension, hidden_dimension, bias=False)
         self.sequence_alignment_key = nn.Linear(hidden_dimension, hidden_dimension, bias=False)
@@ -324,13 +310,12 @@ class SharedCategoryMISTHead(nn.Module):
         return self.classification_scorers[category](query).squeeze(-1)
 
     def forward_multi(self, video, text, modality_mask, *, vjepa_video=None):
-        initial, query, _ = self._encode(
+        _, query, _ = self._encode(
             video, text, modality_mask, vjepa_video=vjepa_video, category="multi"
         )
+        # Independent membership logits; no softmax over answer options.
         option = self.multi_option_scorer(query).squeeze(-1)
-        evidence = self.multi_evidence_norm(query - self.final_norm(initial))
-        summary = self.multi_cardinality_phi(torch.cat([evidence, option[..., None]], -1))
-        count = self.multi_cardinality_rho(torch.cat([summary.mean(1), summary.max(1).values], -1))
+        count = self.multi_cardinality_rho(cardinality_features(query, option))
         return option, count
 
     def forward_sequence(
