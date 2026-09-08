@@ -85,4 +85,60 @@ The dataset is non-commercial, restricted to competition/research/education use,
 
 ## Next modeling step
 
-The included majority baseline proves the data/submission plumbing. A competitive approach should sample aligned Depth/Depth_Color/IR/Thermal frames, run a strong vision-language model per modality, and ensemble category-aware answers. Keep every prompt, model version, seed, and response in `artifacts/logs` so a top solution can be reproduced during organizer verification.
+InternVideo2 Stage 2 (`OpenGVLab/InternVideo2-Stage2_1B-224p-f4`) is the primary backbone. It scores each answer option against video features without carrying the Stage 3 7B language model. Four-frame local windows are aggregated for ordinary questions and retained as a score timeline for temporal questions.
+
+The checkpoint is gated. Open the [InternVideo2 Stage 2 page](https://huggingface.co/OpenGVLab/InternVideo2-Stage2_1B-224p-f4), request access, and wait for approval. Then run:
+
+```powershell
+Set-ExecutionPolicy -Scope Process Bypass
+.\scripts\setup_stage2.ps1 -DownloadModel
+
+# Check CUDA, the pinned official source, access, and cached weights.
+.\.venv\Scripts\python.exe -m cuhkx.stage2 check
+
+# Run one zero-shot video-option inference.
+.\.venv\Scripts\python.exe -m cuhkx.stage2 infer --qa-id training_0001
+```
+
+The setup script pins the official OpenGVLab code under the ignored `third_party` directory and applies a small Windows compatibility patch that disables unused Linux-only FlashAttention imports. Weights remain in `D:\models\huggingface\hub`.
+
+### Fit Stage 2 to CUHK-X
+
+The GPU-heavy encoder stays frozen. Depth, Depth_Color, IR, and available Thermal streams are
+encoded independently with the shared backbone and cached once per sampling density. Small
+category-specific similarity adapters and missing-modality fusion gates are then trained with a
+subject-disjoint validation split:
+
+```powershell
+# All categories use sixteen windows per visual modality.
+.\.venv\Scripts\python.exe -m cuhkx.stage2 features --split train
+.\.venv\Scripts\python.exe -m cuhkx.stage2 features --split test
+
+# Uniformly sample 50 hyperparameter points, train for up to 200 epochs,
+# and retain the point with the best subject-disjoint validation accuracy.
+.\.venv\Scripts\python.exe -m cuhkx.stage2 train-head `
+  --features artifacts\features\stage2_train.npz
+
+# Decode every category and create a validated submission.
+.\.venv\Scripts\python.exe -m cuhkx.stage2 predict `
+  --features artifacts\features\stage2_test.npz `
+  --head artifacts\models\stage2_heads.pt `
+  --output artifacts\submissions\stage2.csv
+```
+
+`single`, `emotion`, and `object_interaction` use Gumbel-softmax weights to pool all sixteen
+windows for each option;
+`combination` uses temporally attended option classification.
+`multi` expands A-D into 15 non-empty combined-action text options and applies the same temporal
+attention classifier with 15-way cross-entropy. `sequence` retains the complete 16-by-4
+window/action score matrix and scores each of the 24 action orders using its best strictly
+monotonic timestamp assignment.
+Every question category
+owns separate modality adapters and fusion gates; missing visual streams receive zero fusion
+weight. Stage 3 remains available through
+`scripts\setup_stage3.ps1` as an optional
+zero-shot comparison or ensemble member; it is no longer installed by the default setup.
+
+The text side ensembles category-aware statements with the complete question and candidate answer.
+Keep model revisions, settings, modality weights, and validation scores in `artifacts/logs` so a
+top solution can be reproduced during organizer verification.

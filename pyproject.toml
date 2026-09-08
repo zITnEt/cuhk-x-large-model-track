@@ -13,7 +13,7 @@ dependencies = [
   "gdown>=5.2,<6",
   "huggingface-hub>=0.34,<2",
   "kaggle>=1.7,<2",
-  "numpy>=2.0,<3",
+  "numpy>=1.26,<2",
   "opencv-python-headless>=4.10,<5",
   "pandas>=2.2,<3",
   "pillow>=10.4,<13",
@@ -26,9 +26,30 @@ dev = [
   "pytest>=8.3,<10",
   "ruff>=0.9,<1",
 ]
+stage2 = [
+  "einops>=0.7,<1",
+  "pyyaml>=6,<7",
+  "timm>=0.9.16,<1",
+  "torch==2.5.1",
+  "transformers==4.39.1",
+]
+stage3 = [
+  "accelerate>=0.28,<1",
+  "bitsandbytes>=0.48,<0.50",
+  "decord==0.6.0",
+  "easydict>=1.13,<2",
+  "einops>=0.7,<1",
+  "peft==0.5.0",
+  "sentencepiece>=0.2,<1",
+  "timm>=0.9.16,<1",
+  "torch==2.5.1",
+  "torchvision==0.20.1",
+  "transformers==4.39.1",
+]
 
 [project.scripts]
 cuhkx = "cuhkx.cli:main"
+cuhkx-stage2 = "cuhkx.stage2:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/cuhkx"]
@@ -43,3 +64,12 @@ target-version = "py312"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP"]
+
+[[tool.uv.index]]
+name = "pytorch-cu121"
+url = "https://download.pytorch.org/whl/cu121"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu121" }
+torchvision = { index = "pytorch-cu121" }

@@ -7,13 +7,16 @@ __pycache__/
 .env
 .idea/
 .vscode/
+third_party/
 
 # Competition data is licensed separately and must not be redistributed.
 data/
 
 # Generated artifacts.
 artifacts/frames/
+artifacts/features/
 artifacts/logs/
+artifacts/models/
+artifacts/model_probe/
 artifacts/submissions/*.csv
 !artifacts/submissions/.gitkeep
-
