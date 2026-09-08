@@ -237,8 +237,28 @@ class SharedCategoryMISTHead(nn.Module):
         )
         if sequence_decoder == "ctc":
             self.sequence_blank_scorer = nn.Linear(hidden_dimension, 1)
+        # Construct last so initialization of all existing parameters is unchanged.
+        from .motionbert import ENCODER
+        if skeleton_encoder == ENCODER:
+            self.skeleton_z_adapter = nn.Sequential(
+                nn.LayerNorm(68), nn.Linear(68, 64), nn.GELU(), nn.Dropout(dropout),
+                nn.Linear(64, hidden_dimension),
+            )
+            nn.init.zeros_(self.skeleton_z_adapter[-1].weight)
+            nn.init.zeros_(self.skeleton_z_adapter[-1].bias)
 
     def _streams(self, video, text, modality_mask, vjepa_video):
+        from .motionbert import ENCODER
+        from .motionbert_batch import MotionBatch
+        sidecar = video if isinstance(video, MotionBatch) else None
+        if self.skeleton_encoder == ENCODER:
+            if sidecar is None:
+                raise ValueError("MotionBERT requires explicit Z and validity sidecars")
+            video = sidecar.video
+            if sidecar.depth.shape != (len(video), 64, 68) or sidecar.valid.shape != (len(video), 64):
+                raise ValueError("Invalid MotionBERT sidecar shapes")
+        elif sidecar is not None:
+            raise ValueError("MotionBERT cache supplied to another skeleton encoder")
         if video.ndim != 4 or video.shape[1:] != (6, 64, 512):
             raise ValueError("Expected [B,6,64,512] native IV2/IMU/skeleton features")
         if vjepa_video is None or vjepa_video.shape != (
@@ -261,11 +281,15 @@ class SharedCategoryMISTHead(nn.Module):
             for i, s in enumerate(sources)
         ]
         imu, relevance, _ = self.limu_projection(video[:, 4], initial)
-        streams.extend([imu, self.skeleton_projection(video[:, 5])])
+        skeleton = self.skeleton_projection(video[:, 5])
+        if sidecar is not None:
+            skeleton = skeleton + self.skeleton_z_adapter(sidecar.depth)
+        streams.extend([imu, skeleton])
         weights.extend(
             [
                 relevance * modality_mask[:, 4, None],
-                (video[:, 5].abs().sum(-1) > 0).to(video.dtype) * modality_mask[:, 5, None],
+                (sidecar.valid if sidecar is not None else video[:, 5].abs().sum(-1) > 0
+                 ).to(video.dtype) * modality_mask[:, 5, None],
             ]
         )
         streams = [

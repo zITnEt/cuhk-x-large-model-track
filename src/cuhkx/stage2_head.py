@@ -1257,6 +1257,10 @@ class FeatureSet:
     skeleton_encoder: str = "handcrafted"
     skeleton_contract: str = ""
     vjepa_video: np.ndarray | None = None
+    # Optional MotionBERT overlay execution metadata; never checkpoint callables.
+    motion_normalize: Any = None
+    motion_overlay: str = ""
+    choice_labels: np.ndarray | None = None
 
     @classmethod
     def load(cls, path: Path) -> FeatureSet:
@@ -2756,6 +2760,7 @@ def _shared_validation_report(
                     "cardinality_head": "mean_max_sorted_scores_64",
                     "multi_metrics": multi_metrics,
                 }
+                report[category]["evaluation_loss"] = float(torch.nn.functional.nll_loss(set_scores, expected))
                 if model.multi_calibration is not None:
                     report[category]["calibration"] = deepcopy(model.multi_calibration)
             elif category == "sequence":
@@ -2796,6 +2801,10 @@ def _shared_validation_report(
                         "classes": 5, "blank_index": 4, "valid_orders": 24,
                         "action_drops": "forbidden",
                     }
+                    report[category]["ctc_loss"] = float(sequence_ctc_loss(window_scores, expected))
+                    report[category]["pairwise_loss"] = float(sequence_pairwise_loss(window_scores, expected))
+                    report[category]["evaluation_loss"] = (report[category]["ctc_loss"] +
+                        hyperparameters.get("sequence_pairwise_loss_weight", .1) * report[category]["pairwise_loss"])
                     continue
                 permutation_scores = _soft_drop_dtw_permutation_scores(
                     window_scores,
@@ -2862,6 +2871,8 @@ def _shared_validation_report(
                     "threshold": 0.5,
                     "decoder": "shared_query_decoder",
                     "loss": "masked_cross_entropy",
+                    "evaluation_loss": float(torch.nn.functional.cross_entropy(
+                        logits.masked_fill(~option_mask[indices], float("-inf")), targets[indices].argmax(1))),
                 }
     return report
 
@@ -2979,6 +2990,18 @@ def _fit_shared_categories(
         }
     if resume_state is not None and resume_state.get("action_change") != action_change_config:
         raise ValueError("Cannot resume with different action-change settings or targets")
+    from .emotion_vrex import effective_lambda, vrex_loss
+    vrex = None
+    if "lambda_vrex" in hyperparameters:
+        vrex = {"target": float(hyperparameters["lambda_vrex"]),
+                "warmup_fraction": float(hyperparameters.get("vrex_warmup_fraction", 0.))}
+        if rdrop_weight is not None or action_change is not None:
+            raise ValueError("V-REx experiment cannot mix R-Drop or action-change")
+        if not np.isfinite(list(vrex.values())).all():
+            raise ValueError("Nonfinite V-REx configuration")
+        effective_lambda(vrex["target"], vrex["warmup_fraction"], 0, epochs)
+    if resume_state is not None and resume_state.get("vrex") != vrex:
+        raise ValueError("V-REx resume configuration differs")
     device = "cuda" if torch.cuda.is_available() else "cpu"
     video = _normalized_feature_tensor(
         features.video, device=device, imu_encoder=features.imu_encoder
@@ -2990,6 +3013,9 @@ def _fit_shared_categories(
     if hasattr(features, "vjepa_video") and features.vjepa_video is not None:
         vjepa_video = _normalized_feature_tensor(features.vjepa_video, device=device)
 
+    subject_names = sorted(set(subject_from_path(str(p)) for p in features.paths))
+    subject_ids = torch.tensor([subject_names.index(subject_from_path(str(p)))
+                                for p in features.paths], device=device)
     option_mask = torch.from_numpy(features.option_mask).bool().to(device)
     targets = torch.from_numpy(features.targets).float().to(device)
     sensor_modalities = sum(
@@ -3105,6 +3131,10 @@ def _fit_shared_categories(
         epochs_trained = epoch + 1
         model.train()
         emotion_totals = {"rows": 0, "eligible_rows": 0, "ce_sum": 0.0, "aux_sum": 0.0}
+        vrex_batches = []
+        vrex_subject_totals = {}
+        vrex_weight = (effective_lambda(vrex["target"], vrex["warmup_fraction"], epoch, epochs)
+                       if vrex is not None else 0.)
         # Rotate the category order so no task is always the first or last update.
         category_order = list(training_indices)
         rotation = epoch % len(category_order)
@@ -3210,6 +3240,23 @@ def _fit_shared_categories(
                         logits.masked_fill(~option_mask[batch], float("-inf")),
                         targets[batch].argmax(dim=1),
                     )
+                    if category == "emotion" and vrex is not None:
+                        if validation[batch.cpu().numpy()].any():
+                            raise AssertionError("Validation entered Emotion V-REx")
+                        individual = torch.nn.functional.cross_entropy(
+                            logits.masked_fill(~option_mask[batch], float("-inf")),
+                            targets[batch].argmax(dim=1), reduction="none")
+                        loss, risk, variance, names, risks = vrex_loss(
+                            individual, subject_ids[batch], vrex_weight)
+                        vrex_batches.append({"mean_risk": float(risk.detach()),
+                            "penalty": float(variance.detach()), "subjects": len(names),
+                            "total_loss": float(loss.detach())})
+                        for name, value in zip(names.tolist(), risks.detach().tolist(), strict=True):
+                            selected_subject = subject_ids[batch] == name
+                            count = int(selected_subject.sum())
+                            entry = vrex_subject_totals.setdefault(subject_names[name], [0., 0])
+                            entry[0] += value * count
+                            entry[1] += count
                     if category == "emotion" and change_scorer is not None:
                         selected = change_eligible[batch]
                         auxiliary = logits.new_zeros(())
@@ -3337,6 +3384,9 @@ def _fit_shared_categories(
                     _capture_module_state(change_scorer) if change_scorer is not None else None
                 ),
                 "best_action_change_state": best_change_state,
+                "vrex": vrex,
+                "vrex_epoch": {"effective_lambda": vrex_weight, "batches": vrex_batches,
+                    "subject_risks": {k: v[0] / v[1] for k, v in vrex_subject_totals.items()}},
                 "emotion_training": ({
                     "rows": emotion_totals["rows"],
                     "eligible_rows": emotion_totals["eligible_rows"],
