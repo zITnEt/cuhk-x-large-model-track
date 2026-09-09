@@ -6,7 +6,7 @@ app = modal.App('cuhkx-motionbert-vrex')
 volume = modal.Volume.from_name('cuhkx-motionbert-vrex', create_if_missing=True)
 image = (modal.Image.debian_slim(python_version='3.12')
          .pip_install('torch==2.5.1', extra_index_url='https://download.pytorch.org/whl/cu121')
-         .pip_install('numpy==1.26.4', 'pandas==2.3.3', 'python-dotenv', 'tqdm', 'pyyaml', 'einops', 'pytest', 'pillow', 'scipy'))
+         .pip_install('numpy==1.26.4', 'pandas==2.3.3', 'python-dotenv', 'tqdm', 'pyyaml', 'einops', 'pytest', 'pillow', 'scipy', 'psutil'))
 
 
 @app.function(image=image, volumes={'/vol': volume}, cpu=4, memory=16384, timeout=86400,
