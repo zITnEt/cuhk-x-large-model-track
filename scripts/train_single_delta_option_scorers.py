@@ -56,10 +56,7 @@ def parameter_counts(dropout):
     return {
         "total_before": count(old),
         "total_after": count(new),
-        "old_cardinality": sum(
-            count(x)
-            for x in (old.multi_evidence_norm, old.multi_cardinality_phi, old.multi_cardinality_rho)
-        ),
+        "old_cardinality": count(old.multi_cardinality_rho),
         "new_cardinality": count(new.multi_cardinality_rho),
         "option_scorer": count(new.multi_option_scorer),
         "multi_total": count(new.multi_cardinality_rho) + count(new.multi_option_scorer),
@@ -89,7 +86,7 @@ def prepare(data_project, output):
         assert all(str(a) for a in archive["answers"])
     assert git("branch", "--show-current") == BRANCH
     config = {
-        "parent_branch": "experiment/shared-retrieval-pairwise-multi-mlp",
+        "parent_branch": "experiment/joint-set-cardinality",
         "parent_sha": PARENT_SHA,
         "branch": BRANCH,
         "selected_trial": trial,
