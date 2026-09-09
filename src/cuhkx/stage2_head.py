@@ -18,6 +18,7 @@ from torch import nn
 from .action_change import ActionChangeTargets, candidate_regression_loss
 from .data import discover_dataset, load_tables, resolve_video_files
 from .hierarchical_head import SharedCategoryMISTHead
+from .joint_multi import set_metrics
 from .limu_features import IMU_ENCODER, PACKED_DIM, QUALITY_START
 from .limu_full_imu import IMU_ENCODER as FULL_IMU_ENCODER
 from .limu_full_imu import FullImuSensorProjection, validate_packed
@@ -1839,53 +1840,39 @@ def _multi_target_indices(answers: np.ndarray) -> np.ndarray:
     return np.asarray(indices, dtype=np.int64)
 
 
-def _multi_set_log_probabilities(
-    option_logits: torch.Tensor,
-    cardinality_logits: torch.Tensor,
-) -> torch.Tensor:
-    """Return normalized log probabilities for all 15 non-empty option sets."""
+def _multi_set_scores(option_logits: torch.Tensor, cardinality_logits: torch.Tensor) -> torch.Tensor:
+    """Unnormalized joint scores in the repository's canonical subset order."""
     if option_logits.ndim != 2 or option_logits.shape[1] != 4:
         raise ValueError("Multi set loss expects option logits [B,4]")
     if cardinality_logits.shape != option_logits.shape:
         raise ValueError("Multi set loss expects cardinality logits [B,4]")
-    subset_mask = torch.as_tensor(
-        MULTI_SUBSET_MASK,
-        device=option_logits.device,
-        dtype=option_logits.dtype,
-    )
-    subset_scores = option_logits @ subset_mask.transpose(0, 1)
-    cardinality_log_probs = torch.log_softmax(cardinality_logits, dim=1)
-    conditional_groups = []
-    for cardinality in range(1, 5):
-        group = torch.as_tensor(
-            MULTI_SUBSET_SIZES == cardinality,
-            device=option_logits.device,
-        )
-        conditional_groups.append(
-            cardinality_log_probs[:, cardinality - 1 : cardinality]
-            + torch.log_softmax(subset_scores[:, group], dim=1)
-        )
-    return torch.cat(conditional_groups, dim=1)
+    mask = torch.as_tensor(MULTI_SUBSET_MASK, device=option_logits.device,
+                           dtype=option_logits.dtype)
+    sizes = torch.as_tensor(MULTI_SUBSET_SIZES - 1, device=option_logits.device)
+    included = torch.nn.functional.logsigmoid(option_logits) @ mask.T
+    excluded = torch.nn.functional.logsigmoid(-option_logits) @ (1 - mask).T
+    return torch.log_softmax(cardinality_logits, dim=-1)[:, sizes] + included + excluded
 
 
-def _numpy_multi_set_log_probabilities(
-    option_logits: np.ndarray,
-    cardinality_logits: np.ndarray,
-) -> np.ndarray:
+def _multi_set_log_probabilities(option_logits, cardinality_logits):
+    """All fifteen nonempty sets compete in one global normalization."""
+    return torch.log_softmax(_multi_set_scores(option_logits, cardinality_logits), dim=-1)
+
+
+def _numpy_multi_set_log_probabilities(option_logits, cardinality_logits):
     if option_logits.shape != (4,) or cardinality_logits.shape != (4,):
         raise ValueError("Multi set decoding expects four option and four cardinality logits")
 
-    def log_softmax(values: np.ndarray) -> np.ndarray:
+    def log_softmax(values):
         maximum = values.max()
         return values - maximum - np.log(np.exp(values - maximum).sum())
 
-    subset_scores = MULTI_SUBSET_MASK.astype(np.float64) @ option_logits.astype(np.float64)
-    cardinality_log_probs = log_softmax(cardinality_logits.astype(np.float64))
-    groups = []
-    for cardinality in range(1, 5):
-        group_scores = subset_scores[MULTI_SUBSET_SIZES == cardinality]
-        groups.append(cardinality_log_probs[cardinality - 1] + log_softmax(group_scores))
-    return np.concatenate(groups)
+    logits = option_logits.astype(np.float64)
+    mask = MULTI_SUBSET_MASK.astype(np.float64)
+    scores = (log_softmax(cardinality_logits.astype(np.float64))[MULTI_SUBSET_SIZES - 1]
+              + mask @ -np.logaddexp(0, -logits)
+              + (1 - mask) @ -np.logaddexp(0, logits))
+    return log_softmax(scores)
 
 
 def _decode_multi_set(
@@ -2755,25 +2742,19 @@ def _shared_validation_report(
                     option_logits / option_t, cardinality_logits / count_t
                 )
                 exact = float((set_scores.argmax(dim=1) == expected).float().mean().item())
-                cardinalities = torch.as_tensor(
-                    MULTI_SUBSET_SIZES[expected_np], device=video.device
-                )
-                cardinality_accuracy = float(
-                    ((cardinality_logits.argmax(dim=1) + 1) == cardinalities)
-                    .float()
-                    .mean()
-                    .item()
-                )
+                multi_metrics = set_metrics(set_scores.argmax(1).cpu().numpy(), expected_np)
+                cardinality_accuracy = multi_metrics["cardinality_accuracy"]
                 report[category] = {
                     "rows": int((features.categories == category).sum()),
                     "validation_rows": int(selected_np.sum()),
                     "validation_exact_accuracy": exact,
                     "validation_cardinality_accuracy": cardinality_accuracy,
-                    "decoder": "shared_query_decoder_cardinality_set",
+                    "decoder": "shared_query_decoder_joint_15_set",
                     "loss": "normalized_set_negative_log_likelihood",
                     "classes": len(MULTI_COMBINATIONS),
                     "cardinalities": 4,
-                    "cardinality_head": "deep_sets_mean_max_with_option_logit",
+                    "cardinality_head": "mean_max_sorted_scores_64",
+                    "multi_metrics": multi_metrics,
                 }
                 if model.multi_calibration is not None:
                     report[category]["calibration"] = deepcopy(model.multi_calibration)
@@ -3041,8 +3022,6 @@ def _fit_shared_categories(
         clipping_parameters.extend(change_scorer.parameters())
     multi_parameters = (
         list(model.multi_option_scorer.parameters())
-        + list(model.multi_evidence_norm.parameters())
-        + list(model.multi_cardinality_phi.parameters())
         + list(model.multi_cardinality_rho.parameters())
     )
     sequence_parameters = (
@@ -3674,11 +3653,10 @@ def _write_prediction_diagnostics(
                             )
                             outputs = {
                                 "option_logits": option_logits.cpu().numpy(),
-                                "option_probabilities": (
-                                    set_log_probabilities.exp() @ torch.as_tensor(
-                                        MULTI_SUBSET_MASK, device=device,
-                                        dtype=set_log_probabilities.dtype,
-                                    )
+                                "option_probabilities": option_logits.sigmoid().cpu().numpy(),
+                                "cardinality_logits": cardinality_logits.cpu().numpy(),
+                                "set_scores": _multi_set_scores(
+                                    option_logits / option_t, cardinality_logits / count_t
                                 ).cpu().numpy(),
                                 "cardinality_probabilities": torch.softmax(
                                     cardinality_logits / count_t, dim=1
@@ -3754,8 +3732,14 @@ def _write_prediction_diagnostics(
                                     "cardinality_probabilities"
                                 ][local].tolist(),
                                 "predicted_cardinality": int(
+                                    MULTI_SUBSET_SIZES[int(probabilities.argmax())]
+                                ),
+                                "true_cardinality": len(row["correct_answer"]),
+                                "cardinality_head_argmax": int(
                                     outputs["cardinality_probabilities"][local].argmax() + 1
                                 ),
+                                "cardinality_logits": outputs["cardinality_logits"][local].tolist(),
+                                "set_scores": outputs["set_scores"][local].tolist(),
                                 "set_labels": list(MULTI_COMBINATION_LABELS),
                                 "set_probabilities": probabilities.tolist(),
                             })
@@ -4115,6 +4099,8 @@ def _load_saved_shared_head(saved: dict[str, Any]) -> SharedCategoryMISTHead:
             "architecture required; "
             "Format-30 checkpoints must use their original source"
         )
+    if saved["architecture"].get("multi_formulation") != "joint_15_set_v1":
+        raise ValueError("Old Multi checkpoint: use its original source; joint_15_set_v1 required")
     model = SharedCategoryMISTHead(**dict(saved["architecture"]))
     model.load_state_dict(saved["state_dict"], strict=True)
     temperature_pair(saved.get("multi_calibration"))

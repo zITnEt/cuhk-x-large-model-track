@@ -205,6 +205,13 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
     ]
     assert len(records) == n
     assert {r["split"] for r in records} == {"train", "validation"}
+    multi = next(r for r in records if r["category"] == "multi")
+    assert multi["predicted_cardinality"] == len(multi["predicted_answer"])
+    assert multi["true_cardinality"] == len(multi["correct_answer"])
+    assert len(multi["cardinality_logits"]) == len(multi["option_logits"]) == 4
+    assert len(multi["set_scores"]) == len(multi["set_probabilities"]) == 15
+    np.testing.assert_allclose(multi["option_probabilities"],
+                               torch.tensor(multi["option_logits"]).sigmoid().numpy(), rtol=1e-6)
     sequence = next(r for r in records if r["category"] == "sequence")
     assert np.array(sequence["window_action_blank_scores"]).shape == (64, 5)
     assert len(sequence["permutation_probabilities"]) == 24
@@ -327,24 +334,20 @@ def test_each_visual_stream_alone_drives_its_shared_retrieval_gradient(stream_in
             assert stream.grad is None or not stream.grad.any()
 
 
-def test_expanded_multi_cardinality_shapes_gradients_and_set_equivariance():
+def test_joint_multi_cardinality_shapes_gradients_and_set_equivariance():
     from cuhkx.stage2_head import MULTI_COMBINATION_LABELS, _multi_set_log_probabilities
 
     m = model()
     v, t, mask, vj = inputs()
     option, count = m.forward_multi(v, t, mask, vjepa_video=vj)
     assert option.shape == count.shape == (2, 4)
+    assert not hasattr(m, "multi_cardinality_phi")
+    assert not hasattr(m, "multi_evidence_norm")
     assert [
         (a.in_features, a.out_features)
-        for a in m.multi_cardinality_phi
-        if isinstance(a, torch.nn.Linear)
-    ] == [(17, 256), (256, 128), (128, 128)]
-    assert [
-        (a.in_features, a.out_features)
-        for a in m.multi_cardinality_rho
-        if isinstance(a, torch.nn.Linear)
-    ] == [(256, 256), (256, 128), (128, 4)]
-    assert m.multi_cardinality_rho[0].normalized_shape == (256,)
+        for a in m.multi_cardinality_rho if isinstance(a, torch.nn.Linear)
+    ] == [(41, 64), (64, 4)]
+    assert m.multi_cardinality_rho[0].normalized_shape == (41,)
     permutation = [2, 0, 3, 1]
     po, pc = m.forward_multi(v, t[:, permutation], mask, vjepa_video=vj)
     torch.testing.assert_close(po, option[:, permutation], atol=2e-6, rtol=2e-5)
@@ -361,7 +364,7 @@ def test_expanded_multi_cardinality_shapes_gradients_and_set_equivariance():
     assert sets.shape == (2, 15)
     torch.testing.assert_close(sets.exp().sum(-1), torch.ones(2))
     torch.nn.functional.nll_loss(sets, torch.tensor([0, 7])).backward()
-    for module in (m.multi_cardinality_phi, m.multi_cardinality_rho):
+    for module in (m.multi_option_scorer, m.multi_cardinality_rho):
         assert all(p.grad is not None and p.grad.abs().sum() > 0 for p in module.parameters())
 
 
