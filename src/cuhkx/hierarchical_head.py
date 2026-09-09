@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from .joint_multi import cardinality_features, cardinality_head
+from .option_scorers import SINGLE_ANSWER_SCORER, single_answer_scorer
 from .limu_features import IMU_ENCODER
 from .sensor_fusion import LimuSensorProjection
 from .stage2 import SINGLE_CHOICE_CATEGORIES
@@ -154,8 +155,11 @@ class SharedCategoryMISTHead(nn.Module):
         sequence_temporal_layers=2,
         architecture_version=31,
         multi_formulation="joint_15_set_v1",
+        single_choice_scorer=SINGLE_ANSWER_SCORER,
     ):
         super().__init__()
+        if single_choice_scorer != SINGLE_ANSWER_SCORER:
+            raise ValueError("This head requires the LayerNorm + MLP64 single-answer scorer")
         from .stage2_head import TRAINABLE_CATEGORIES, DilatedTemporalSequenceEncoder
 
         if architecture_version != 31:
@@ -188,6 +192,7 @@ class SharedCategoryMISTHead(nn.Module):
             sequence_decoder=sequence_decoder,
             sequence_temporal_layers=sequence_temporal_layers,
             architecture_version=architecture_version,
+            single_choice_scorer=single_choice_scorer,
         )
         if multi_formulation != "joint_15_set_v1":
             raise ValueError("This branch requires joint_15_set_v1 Multi prediction")
@@ -225,7 +230,7 @@ class SharedCategoryMISTHead(nn.Module):
         )
         self.final_norm = nn.LayerNorm(hidden_dimension)
         self.classification_scorers = nn.ModuleDict(
-            {c: nn.Linear(hidden_dimension, 1) for c in SINGLE_CHOICE_CATEGORIES}
+            {c: single_answer_scorer(hidden_dimension, dropout) for c in SINGLE_CHOICE_CATEGORIES}
         )
         self.multi_option_scorer = nn.Linear(hidden_dimension, 1)
         self.multi_cardinality_rho = cardinality_head(hidden_dimension, dropout)
