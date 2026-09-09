@@ -10,7 +10,7 @@ image = (modal.Image.debian_slim(python_version='3.12')
 
 
 @app.function(image=image, volumes={'/vol': volume}, cpu=4, memory=16384, timeout=86400,
-              gpu='L4', retries=3, max_containers=1)
+              gpu='L40S', retries=3, max_containers=1)
 def train():
     import ctypes
     import fcntl

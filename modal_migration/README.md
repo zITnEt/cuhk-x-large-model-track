@@ -18,7 +18,7 @@ selection rule is changed. Linux flock and a no-op Windows sleep inhibitor repla
 the Windows launcher controls. A checkpoint-path alias allows the real encoder
 test to execute on Linux. All 66 active tests must pass there before training.
 
-The Modal function uses one L4, PyTorch 2.5.1, NumPy 1.26.4, pandas 2.3.3, and
+The Modal function uses one L40S (the user requested a faster GPU), PyTorch 2.5.1, NumPy 1.26.4, pandas 2.3.3, and
 Python 3.12. Each epoch commits the checkpoint and diagnostics to the persistent
 `cuhkx-motionbert-vrex` volume. The function permits one container and retries
 from existing checkpoints. GPU/OS changes can cause floating-point differences;

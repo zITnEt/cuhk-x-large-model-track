@@ -13,6 +13,9 @@ from aiohttp.abc import AbstractResolver
 
 
 class IPv4Resolver(AbstractResolver):
+    def __init__(self, *args, **kwargs):
+        pass
+
     async def resolve(self, host, port=0, family=socket.AF_INET):
         for attempt in range(6):
             try:
