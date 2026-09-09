@@ -28,8 +28,8 @@ from cuhkx.hierarchical_cv_search import source_hashes, summarize_predictions
 from cuhkx.joint_multi import set_metrics
 from cuhkx.limu_search import atomic_checkpoint, atomic_json, sha256_file
 
-PARENT_SHA = "17aa6d531d16aa298e1895b75ff47abd5a65b773"
-BRANCH = "experiment/joint-set-cardinality"
+PARENT_SHA = "84cd8c800f8672c81fd245e6d34edba2526e4441"
+BRANCH = "experiment/single-delta-option-scorers"
 
 
 def git(*args):
