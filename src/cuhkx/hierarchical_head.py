@@ -8,7 +8,12 @@ import torch
 from torch import nn
 
 from .joint_multi import cardinality_features, cardinality_head
-from .option_scorers import SINGLE_ANSWER_SCORER, single_answer_scorer
+from .option_scorers import (
+    SINGLE_ANSWER_SCORER,
+    single_answer_scorer,
+    DELTA_SINGLE_ANSWER_SCORER,
+    delta_single_answer_scorer,
+)
 from .limu_features import IMU_ENCODER
 from .sensor_fusion import LimuSensorProjection
 from .stage2 import SINGLE_CHOICE_CATEGORIES
@@ -155,11 +160,11 @@ class SharedCategoryMISTHead(nn.Module):
         sequence_temporal_layers=2,
         architecture_version=31,
         multi_formulation="joint_15_set_v1",
-        single_choice_scorer=SINGLE_ANSWER_SCORER,
+        single_choice_scorer=DELTA_SINGLE_ANSWER_SCORER,
     ):
         super().__init__()
-        if single_choice_scorer != SINGLE_ANSWER_SCORER:
-            raise ValueError("This head requires the LayerNorm + MLP64 single-answer scorer")
+        if single_choice_scorer not in (SINGLE_ANSWER_SCORER, DELTA_SINGLE_ANSWER_SCORER):
+            raise ValueError("This head requires one of the supported single-answer scorers")
         from .stage2_head import TRAINABLE_CATEGORIES, DilatedTemporalSequenceEncoder
 
         if architecture_version != 31:
@@ -229,8 +234,10 @@ class SharedCategoryMISTHead(nn.Module):
             [HierarchicalDecoderBlock(hidden_dimension, heads, dropout) for _ in range(iterations)]
         )
         self.final_norm = nn.LayerNorm(hidden_dimension)
+        
+        scorer_factory = delta_single_answer_scorer if single_choice_scorer == DELTA_SINGLE_ANSWER_SCORER else single_answer_scorer
         self.classification_scorers = nn.ModuleDict(
-            {c: single_answer_scorer(hidden_dimension, dropout) for c in SINGLE_CHOICE_CATEGORIES}
+            {c: scorer_factory(hidden_dimension, dropout) for c in SINGLE_CHOICE_CATEGORIES}
         )
         self.multi_option_scorer = nn.Linear(hidden_dimension, 1)
         self.multi_cardinality_rho = cardinality_head(hidden_dimension, dropout)
@@ -308,11 +315,40 @@ class SharedCategoryMISTHead(nn.Module):
         result = (initial, query, evidence)
         return (*result, diagnostics) if return_weights else result
 
-    def forward_classification(self, category, video, text, modality_mask, *, vjepa_video=None):
-        _, query, _ = self._encode(
+    def forward_classification(self, category, video, text, modality_mask, *, vjepa_video=None, return_diagnostics=False):
+        initial, query, _ = self._encode(
             video, text, modality_mask, vjepa_video=vjepa_video, category=category
         )
-        return self.classification_scorers[category](query).squeeze(-1)
+        diagnostics = {}
+        if self.config["single_choice_scorer"] == DELTA_SINGLE_ANSWER_SCORER:
+            q_initial_norm = self.final_norm(initial)
+            delta_q = query - q_initial_norm
+            scorer_features = torch.cat([query, delta_q, query * delta_q], dim=-1)
+            logits = self.classification_scorers[category](scorer_features).squeeze(-1)
+            
+            if return_diagnostics:
+                with torch.no_grad():
+                    norm_initial = torch.linalg.norm(q_initial_norm, dim=-1)
+                    norm_final = torch.linalg.norm(query, dim=-1)
+                    norm_delta = torch.linalg.norm(delta_q, dim=-1)
+                    cos_sim = torch.nn.functional.cosine_similarity(q_initial_norm, query, dim=-1)
+                    
+                    diagnostics = {
+                        "q_initial_norm": q_initial_norm,
+                        "q_final": query,
+                        "delta_q": delta_q,
+                        "norm_initial_mean": norm_initial.mean(),
+                        "norm_final_mean": norm_final.mean(),
+                        "norm_delta_mean": norm_delta.mean(),
+                        "ratio_mean": (norm_delta / norm_final.clamp_min(1e-8)).mean(),
+                        "cos_sim_mean": cos_sim.mean(),
+                    }
+        else:
+            logits = self.classification_scorers[category](query).squeeze(-1)
+            
+        if return_diagnostics:
+            return logits, diagnostics
+        return logits
 
     def forward_multi(self, video, text, modality_mask, *, vjepa_video=None):
         _, query, _ = self._encode(
