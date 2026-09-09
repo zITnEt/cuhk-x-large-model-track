@@ -2195,68 +2195,47 @@ def _numpy_drop_dtw_permutation_scores(
 
 
 def sequence_pairwise_loss(
-    window_scores: torch.Tensor,
+    permutation_scores: torch.Tensor,
     target_indices: torch.Tensor,
-    *,
-    temperature: float = SEQUENCE_PAIRWISE_TEMPERATURE,
-    pairwise_temperature: float = SEQUENCE_PAIRWISE_TEMPERATURE,
 ) -> torch.Tensor:
-    """Training-only order BCE from expected action times; the CTC blank is ignored.
-
-    Times use native window indices (0..T-1), matching the existing pairwise utility.
-    A positive right-minus-left logit means that left occurs before right.
-    """
-    if (window_scores.ndim != 3 or window_scores.shape[-1] != 5
-            or window_scores.shape[0] == 0 or window_scores.shape[1] < 4):
-        raise ValueError("Pairwise sequence loss expects nonempty [B,T,5], T >= 4")
-    if (not np.isfinite(temperature) or temperature <= 0
-            or not np.isfinite(pairwise_temperature) or pairwise_temperature <= 0):
-        raise ValueError("Pairwise temperatures must be finite and positive")
-    if (target_indices.shape != (window_scores.shape[0],) or target_indices.dtype != torch.long
+    """Training-only order BCE from exact marginalized permutation scores."""
+    if permutation_scores.ndim != 2 or permutation_scores.shape[-1] != 24:
+        raise ValueError("Pairwise sequence loss expects [B, 24] permutation scores")
+    if (target_indices.shape != (permutation_scores.shape[0],) or target_indices.dtype != torch.long
             or ((target_indices < 0) | (target_indices >= len(SEQUENCE_PAIRWISE_TARGETS))).any()):
         raise ValueError("Pairwise targets must be int64 permutation indices [B] in 0..23")
-    actions = window_scores[..., :4]
-    if not torch.isfinite(actions).all():
-        raise ValueError("Pairwise action logits must be finite")
-    timestamps = torch.arange(actions.shape[1], device=actions.device, dtype=actions.dtype)
-    expected_times = (torch.softmax(actions / temperature, dim=1)
-                      * timestamps[None, :, None]).sum(dim=1)
-    logits = torch.stack([
-        (expected_times[:, right] - expected_times[:, left]) / pairwise_temperature
-        for left, right in SEQUENCE_OPTION_PAIRS
-    ], dim=1)
-    targets = torch.as_tensor(SEQUENCE_PAIRWISE_TARGETS, device=actions.device,
-                              dtype=actions.dtype)[target_indices.to(actions.device)]
-    return torch.nn.functional.binary_cross_entropy_with_logits(logits, targets)
+    
+    pair_matrix = torch.as_tensor(
+        SEQUENCE_PAIRWISE_TARGETS,
+        device=permutation_scores.device,
+        dtype=permutation_scores.dtype,
+    )
 
+    order_probabilities = torch.softmax(permutation_scores, dim=1)
+    pair_probabilities = order_probabilities @ pair_matrix
+    pair_targets = pair_matrix[target_indices.to(permutation_scores.device)]
+    
+    eps = 1e-6
+    return torch.nn.functional.binary_cross_entropy(
+        pair_probabilities.clamp(eps, 1.0 - eps),
+        pair_targets,
+    )
 
 def _sequence_pairwise_accuracy(
-    window_logits: torch.Tensor,
+    permutation_scores: torch.Tensor,
     target_indices: torch.Tensor,
 ) -> float:
-    timestamps = torch.arange(
-        window_logits.shape[1],
-        device=window_logits.device,
-        dtype=window_logits.dtype,
-    )
-    expected_times = (
-        torch.softmax(window_logits / SEQUENCE_PAIRWISE_TEMPERATURE, dim=1)
-        * timestamps[None, :, None]
-    ).sum(dim=1)
-    predicted = torch.stack(
-        [
-            expected_times[:, left] < expected_times[:, right]
-            for left, right in SEQUENCE_OPTION_PAIRS
-        ],
-        dim=1,
-    )
-    targets = torch.as_tensor(
+    pair_matrix = torch.as_tensor(
         SEQUENCE_PAIRWISE_TARGETS,
-        device=window_logits.device,
-        dtype=torch.bool,
-    )[target_indices]
-    return float((predicted == targets).float().mean().item())
-
+        device=permutation_scores.device,
+        dtype=permutation_scores.dtype,
+    )
+    order_probabilities = torch.softmax(permutation_scores, dim=1)
+    pair_probabilities = order_probabilities @ pair_matrix
+    pair_targets = pair_matrix[target_indices.to(permutation_scores.device)]
+    
+    predictions = (pair_probabilities > 0.5).float()
+    return float((predictions == pair_targets).float().mean().item())
 
 def _initialize_sequence_from_single(
     model: SequenceMISTHead,
@@ -3163,11 +3142,15 @@ def _fit_shared_categories(
                         return_diagnostics=True,
                     )
                     if sequence_decoder == "ctc":
+                        from .sequence_ctc import sequence_ctc_permutation_scores
                         ctc_loss = sequence_ctc_loss(window_scores, expected)
-                        pairwise_loss = sequence_pairwise_loss(window_scores, expected)
-                        loss = ctc_loss + pairwise_weight * pairwise_loss
+                        permutation_scores = sequence_ctc_permutation_scores(window_scores)
+                        permutation_loss = torch.nn.functional.cross_entropy(permutation_scores, expected)
+                        pairwise_loss = sequence_pairwise_loss(permutation_scores, expected)
+                        loss = ctc_loss + 1.0 * permutation_loss + pairwise_weight * pairwise_loss
                         if training_statistics:
                             for key, component in (("ctc_loss_sum", ctc_loss),
+                                                   ("permutation_loss_sum", permutation_loss),
                                                    ("pairwise_loss_sum", pairwise_loss)):
                                 totals[key] = (
                                     totals.get(key, 0.0) + float(component.detach()) * len(batch)
@@ -3270,10 +3253,13 @@ def _fit_shared_categories(
                 if category == "sequence" and sequence_decoder == "ctc":
                     training_totals[category].update(
                         ctc_loss=totals["ctc_loss_sum"] / totals["rows"],
-                        pairwise_loss=totals["pairwise_loss_sum"] / totals["rows"],
+                        permutation_loss=totals.get("permutation_loss_sum", 0) / totals["rows"],
+                        weighted_permutation_loss=totals.get("permutation_loss_sum", 0) / totals["rows"],
+                        pairwise_loss=totals.get("pairwise_loss_sum", 0) / totals["rows"],
                         weighted_pairwise_loss=(
-                            pairwise_weight * totals["pairwise_loss_sum"] / totals["rows"]
+                            pairwise_weight * totals.get("pairwise_loss_sum", 0) / totals["rows"]
                         ),
+                        sequence_permutation_loss_weight=1.0,
                         total_sequence_loss=totals["loss_sum"] / totals["rows"],
                     )
 
@@ -3292,7 +3278,8 @@ def _fit_shared_categories(
         )
         if "sequence" in report and sequence_decoder == "ctc":
             report["sequence"].update(
-                training_objective="ctc_plus_expected_time_pairwise_bce",
+                training_objective="ctc_plus_permutation_ce_plus_marginalized_pairwise_bce",
+                sequence_permutation_loss_weight=1.0,
                 sequence_pairwise_loss_weight=float(pairwise_weight),
             )
         score = (-1.0, -1.0) if train_on_all_data else _aggregate_validation_accuracy(report)
@@ -3304,7 +3291,8 @@ def _fit_shared_categories(
             )
             if "sequence" in train_eval_report and sequence_decoder == "ctc":
                 train_eval_report["sequence"].update(
-                    training_objective="ctc_plus_expected_time_pairwise_bce",
+                    training_objective="ctc_plus_permutation_ce_plus_marginalized_pairwise_bce",
+                sequence_permutation_loss_weight=1.0,
                     sequence_pairwise_loss_weight=float(pairwise_weight),
                 )
         if train_on_all_data or score > best_score:

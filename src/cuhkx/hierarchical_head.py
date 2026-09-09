@@ -99,6 +99,7 @@ class HierarchicalDecoderBlock(nn.Module):
             query = actions
         query = query.reshape(query.shape[0], -1, query.shape[-1])
         q = self.query_norm(query)
+        category_conditioned_q = q + category[:, None]
         retrieved, available = [], []
         for stream_index, (norm, stream, weights) in enumerate(
             zip(self.memory_norms, streams, token_weights, strict=True)
@@ -110,7 +111,11 @@ class HierarchicalDecoderBlock(nn.Module):
             safe[~present, 0] = True
             memory = norm(stream).masked_fill(~valid[..., None], 0)
             update = attention(
-                q, memory, memory * weights[..., None], key_padding_mask=~safe, need_weights=False
+                category_conditioned_q,
+                memory,
+                memory * weights[..., None],
+                key_padding_mask=~safe,
+                need_weights=False,
             )[0]
             retrieved.append(update.masked_fill(~present[:, None, None], 0))
             available.append(present)
