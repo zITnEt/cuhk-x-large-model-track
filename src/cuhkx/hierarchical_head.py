@@ -8,13 +8,13 @@ import torch
 from torch import nn
 
 from .joint_multi import cardinality_features, cardinality_head
-from .option_scorers import (
-    SINGLE_ANSWER_SCORER,
-    single_answer_scorer,
-    DELTA_SINGLE_ANSWER_SCORER,
-    delta_single_answer_scorer,
-)
 from .limu_features import IMU_ENCODER
+from .option_scorers import (
+    DELTA_SINGLE_ANSWER_SCORER,
+    SINGLE_ANSWER_SCORER,
+    delta_single_answer_scorer,
+    single_answer_scorer,
+)
 from .sensor_fusion import LimuSensorProjection
 from .stage2 import SINGLE_CHOICE_CATEGORIES
 
@@ -55,7 +55,7 @@ class HierarchicalDecoderBlock(nn.Module):
     # Ten retrieval calls remain independent; only the backbone-specific rule is shared.
     STREAM_ATTENTION_GROUPS = (0, 0, 0, 0, 1, 1, 1, 1, 2, 3)
 
-    def __init__(self, hidden, heads, dropout):
+    def __init__(self, hidden, heads, dropout, category_count=0):
         super().__init__()
         self.action_norm = nn.LayerNorm(hidden)
         self.action_attention = nn.MultiheadAttention(
@@ -79,11 +79,17 @@ class HierarchicalDecoderBlock(nn.Module):
             nn.Linear(hidden * 4, hidden),
         )
         self.dropout = nn.Dropout(dropout)
+        if category_count:
+            self.category_gamma = nn.Parameter(torch.zeros(category_count, hidden))
+            self.category_beta = nn.Parameter(torch.zeros(category_count, hidden))
+        else:
+            self.register_parameter("category_gamma", None)
+            self.register_parameter("category_beta", None)
 
     def cross_attention_for_stream(self, stream_index):
         return self.cross_attention[self.STREAM_ATTENTION_GROUPS[stream_index]]
 
-    def forward(self, query, streams, token_weights, category):
+    def forward(self, query, streams, token_weights, category, category_ids=None):
         original_shape = query.shape
         if query.ndim == 4:
             b, c, t, h = query.shape
@@ -99,6 +105,14 @@ class HierarchicalDecoderBlock(nn.Module):
             query = actions
         query = query.reshape(query.shape[0], -1, query.shape[-1])
         q = self.query_norm(query)
+        retrieval_query = q
+        if self.category_gamma is not None:
+            if category_ids is None:
+                raise ValueError("Category-conditioned retrieval requires category IDs")
+            retrieval_query = (
+                (1 + self.category_gamma[category_ids, None]) * q
+                + self.category_beta[category_ids, None]
+            )
         retrieved, available = [], []
         for stream_index, (norm, stream, weights) in enumerate(
             zip(self.memory_norms, streams, token_weights, strict=True)
@@ -110,7 +124,8 @@ class HierarchicalDecoderBlock(nn.Module):
             safe[~present, 0] = True
             memory = norm(stream).masked_fill(~valid[..., None], 0)
             update = attention(
-                q, memory, memory * weights[..., None], key_padding_mask=~safe, need_weights=False
+                retrieval_query, memory, memory * weights[..., None],
+                key_padding_mask=~safe, need_weights=False
             )[0]
             retrieved.append(update.masked_fill(~present[:, None, None], 0))
             available.append(present)
@@ -161,6 +176,7 @@ class SharedCategoryMISTHead(nn.Module):
         architecture_version=31,
         multi_formulation="joint_15_set_v1",
         single_choice_scorer=DELTA_SINGLE_ANSWER_SCORER,
+        decoder_adaptation="category_film_adapter_v1",
     ):
         super().__init__()
         if single_choice_scorer not in (SINGLE_ANSWER_SCORER, DELTA_SINGLE_ANSWER_SCORER):
@@ -181,6 +197,10 @@ class SharedCategoryMISTHead(nn.Module):
             raise ValueError("Unsupported sequence decoder")
         if hidden_dimension % heads or iterations < 1:
             raise ValueError("Invalid decoder width or depth")
+        if decoder_adaptation not in ("none", "category_film_adapter_v1"):
+            raise ValueError("Unsupported decoder adaptation")
+        if decoder_adaptation != "none" and iterations < 2:
+            raise ValueError("Category residual adapters require a second decoder block")
         self.config = dict(
             input_dimension=input_dimension,
             modalities=modalities,
@@ -198,6 +218,7 @@ class SharedCategoryMISTHead(nn.Module):
             sequence_temporal_layers=sequence_temporal_layers,
             architecture_version=architecture_version,
             single_choice_scorer=single_choice_scorer,
+            decoder_adaptation=decoder_adaptation,
         )
         if multi_formulation != "joint_15_set_v1":
             raise ValueError("This branch requires joint_15_set_v1 Multi prediction")
@@ -231,11 +252,20 @@ class SharedCategoryMISTHead(nn.Module):
         self.category_embedding = nn.Embedding(len(self.categories), hidden_dimension)
         self.embedding_dropout = nn.Dropout(dropout)
         self.query_decoder = nn.ModuleList(
-            [HierarchicalDecoderBlock(hidden_dimension, heads, dropout) for _ in range(iterations)]
+            [
+                HierarchicalDecoderBlock(
+                    hidden_dimension, heads, dropout,
+                    category_count=len(self.categories) if decoder_adaptation != "none" else 0,
+                )
+                for _ in range(iterations)
+            ]
         )
         self.final_norm = nn.LayerNorm(hidden_dimension)
         
-        scorer_factory = delta_single_answer_scorer if single_choice_scorer == DELTA_SINGLE_ANSWER_SCORER else single_answer_scorer
+        scorer_factory = (
+            delta_single_answer_scorer
+            if single_choice_scorer == DELTA_SINGLE_ANSWER_SCORER else single_answer_scorer
+        )
         self.classification_scorers = nn.ModuleDict(
             {c: scorer_factory(hidden_dimension, dropout) for c in SINGLE_CHOICE_CATEGORIES}
         )
@@ -249,6 +279,20 @@ class SharedCategoryMISTHead(nn.Module):
         )
         if sequence_decoder == "ctc":
             self.sequence_blank_scorer = nn.Linear(hidden_dimension, 1)
+        self.category_adapters = nn.ModuleDict()
+        if decoder_adaptation != "none":
+            # Preserve initialization and subsequent training RNG of the parent model.
+            with torch.random.fork_rng(devices=[]):
+                for category in self.categories:
+                    adapter = nn.Sequential(
+                        nn.LayerNorm(hidden_dimension),
+                        nn.Linear(hidden_dimension, 32),
+                        nn.GELU(),
+                        nn.Linear(32, hidden_dimension),
+                    )
+                    nn.init.zeros_(adapter[-1].weight)
+                    nn.init.zeros_(adapter[-1].bias)
+                    self.category_adapters[category] = adapter
 
     def _streams(self, video, text, modality_mask, vjepa_video):
         if video.ndim != 4 or video.shape[1:] != (6, 64, 512):
@@ -296,8 +340,12 @@ class SharedCategoryMISTHead(nn.Module):
             dtype=torch.long,
         )
         conditioning = self.category_embedding(ids)
-        for block in self.query_decoder:
-            query, evidence, diagnostics = block(query, streams, weights, conditioning)
+        for index, block in enumerate(self.query_decoder):
+            query, evidence, diagnostics = block(
+                query, streams, weights, conditioning, category_ids=ids
+            )
+            if index == 1 and self.category_adapters:
+                query = query + self.category_adapters[category](query)
         return self.final_norm(query), evidence, diagnostics
 
     def _encode(
@@ -315,7 +363,10 @@ class SharedCategoryMISTHead(nn.Module):
         result = (initial, query, evidence)
         return (*result, diagnostics) if return_weights else result
 
-    def forward_classification(self, category, video, text, modality_mask, *, vjepa_video=None, return_diagnostics=False):
+    def forward_classification(
+        self, category, video, text, modality_mask, *,
+        vjepa_video=None, return_diagnostics=False,
+    ):
         initial, query, _ = self._encode(
             video, text, modality_mask, vjepa_video=vjepa_video, category=category
         )

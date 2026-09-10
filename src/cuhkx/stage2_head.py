@@ -4101,7 +4101,10 @@ def _load_saved_shared_head(saved: dict[str, Any]) -> SharedCategoryMISTHead:
         )
     if saved["architecture"].get("multi_formulation") != "joint_15_set_v1":
         raise ValueError("Old Multi checkpoint: use its original source; joint_15_set_v1 required")
-    model = SharedCategoryMISTHead(**dict(saved["architecture"]))
+    architecture = dict(saved["architecture"])
+    # Parent checkpoints predate category-conditioned retrieval and adapters.
+    architecture.setdefault("decoder_adaptation", "none")
+    model = SharedCategoryMISTHead(**architecture)
     model.load_state_dict(saved["state_dict"], strict=True)
     temperature_pair(saved.get("multi_calibration"))
     model.multi_calibration = deepcopy(saved.get("multi_calibration"))

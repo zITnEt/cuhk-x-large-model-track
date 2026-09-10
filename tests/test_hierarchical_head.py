@@ -324,7 +324,9 @@ def test_each_visual_stream_alone_drives_its_shared_retrieval_gradient(stream_in
     weights = [torch.zeros(2, s.shape[1]) for s in streams]
     weights[stream_index].fill_(1)
     query = torch.randn(2, 4, 16)
-    result, _, _ = block(query, streams, weights, torch.randn(2, 16))
+    result, _, _ = block(
+        query, streams, weights, torch.randn(2, 16), category_ids=torch.zeros(2, dtype=torch.long)
+    )
     result.square().mean().backward()
     attention = block.cross_attention_for_stream(stream_index)
     assert attention.in_proj_weight.grad.abs().sum() > 0
