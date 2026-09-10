@@ -3003,6 +3003,7 @@ def _fit_shared_categories(
         skeleton_encoder=features.skeleton_encoder,
         sequence_decoder=sequence_decoder,
         dropout=hyperparameters.get("dropout", MIST_DROPOUT),
+        emotion_memory_adapter=hyperparameters.get("emotion_memory_adapter", "temporal"),
     ).to(device)
     if initial_state_dict is not None:
         model.load_state_dict(initial_state_dict, strict=True)
@@ -4104,6 +4105,7 @@ def _load_saved_shared_head(saved: dict[str, Any]) -> SharedCategoryMISTHead:
     architecture = dict(saved["architecture"])
     # Parent checkpoints predate category-conditioned retrieval and adapters.
     architecture.setdefault("decoder_adaptation", "none")
+    architecture.setdefault("emotion_memory_adapter", "none")
     model = SharedCategoryMISTHead(**architecture)
     model.load_state_dict(saved["state_dict"], strict=True)
     temperature_pair(saved.get("multi_calibration"))

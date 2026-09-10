@@ -11,7 +11,9 @@ from cuhkx.stage2_head import _load_saved_shared_head
 def make_model(adaptation="category_film_adapter_v1"):
     torch.set_num_threads(2)
     torch.manual_seed(21)
-    return SharedCategoryMISTHead(512, 6, dropout=0, decoder_adaptation=adaptation).eval()
+    return SharedCategoryMISTHead(
+        512, 6, dropout=0, decoder_adaptation=adaptation, emotion_memory_adapter="none"
+    ).eval()
 
 
 def inputs(sequence=False):

@@ -7,6 +7,7 @@ import math
 import torch
 from torch import nn
 
+from .emotion_temporal import EmotionMemoryAdapter
 from .joint_multi import cardinality_features, cardinality_head
 from .limu_features import IMU_ENCODER
 from .option_scorers import (
@@ -177,6 +178,7 @@ class SharedCategoryMISTHead(nn.Module):
         multi_formulation="joint_15_set_v1",
         single_choice_scorer=DELTA_SINGLE_ANSWER_SCORER,
         decoder_adaptation="category_film_adapter_v1",
+        emotion_memory_adapter="temporal",
     ):
         super().__init__()
         if single_choice_scorer not in (SINGLE_ANSWER_SCORER, DELTA_SINGLE_ANSWER_SCORER):
@@ -201,6 +203,8 @@ class SharedCategoryMISTHead(nn.Module):
             raise ValueError("Unsupported decoder adaptation")
         if decoder_adaptation != "none" and iterations < 2:
             raise ValueError("Category residual adapters require a second decoder block")
+        if emotion_memory_adapter not in ("none", "temporal", "framewise"):
+            raise ValueError("Unsupported emotion memory adapter")
         self.config = dict(
             input_dimension=input_dimension,
             modalities=modalities,
@@ -219,6 +223,7 @@ class SharedCategoryMISTHead(nn.Module):
             architecture_version=architecture_version,
             single_choice_scorer=single_choice_scorer,
             decoder_adaptation=decoder_adaptation,
+            emotion_memory_adapter=emotion_memory_adapter,
         )
         if multi_formulation != "joint_15_set_v1":
             raise ValueError("This branch requires joint_15_set_v1 Multi prediction")
@@ -293,6 +298,12 @@ class SharedCategoryMISTHead(nn.Module):
                     nn.init.zeros_(adapter[-1].weight)
                     nn.init.zeros_(adapter[-1].bias)
                     self.category_adapters[category] = adapter
+        self.emotion_memory_adapter = None
+        if emotion_memory_adapter != "none":
+            with torch.random.fork_rng(devices=[]):
+                self.emotion_memory_adapter = EmotionMemoryAdapter(
+                    hidden_dimension, emotion_memory_adapter
+                )
 
     def _streams(self, video, text, modality_mask, vjepa_video):
         if video.ndim != 4 or video.shape[1:] != (6, 64, 512):
@@ -333,6 +344,11 @@ class SharedCategoryMISTHead(nn.Module):
         return initial, streams, weights
 
     def _decode(self, query, streams, weights, category):
+        if category == "emotion" and self.emotion_memory_adapter is not None:
+            streams = [
+                self.emotion_memory_adapter(stream, weight > 0)
+                for stream, weight in zip(streams, weights, strict=True)
+            ]
         ids = torch.full(
             (query.shape[0],),
             self.categories.index(category),
