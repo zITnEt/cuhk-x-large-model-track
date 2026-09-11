@@ -71,7 +71,7 @@ def sample_trials(seed=20260907):
             "sequence_cluster_temperature": 0.1,
         }
         result.append(
-            {"id": index + 1, "worker": "kaggle" if index < 25 else "laptop", "hyperparameters": hp}
+            {"id": index + 1, "worker": "laptop", "hyperparameters": hp}
         )
     return result
 
