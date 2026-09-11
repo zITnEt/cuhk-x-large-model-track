@@ -2891,6 +2891,10 @@ def _modality_dropout(
     return retained
 
 
+
+def compute_sequence_loss(ctc_loss: torch.Tensor, permutation_loss: torch.Tensor, pairwise_loss: torch.Tensor, pairwise_weight: float) -> torch.Tensor:
+    return 0.25 * ctc_loss + 1.0 * permutation_loss + pairwise_weight * pairwise_loss
+
 def _fit_shared_categories(
     features: FeatureSet,
     validation: np.ndarray,
@@ -3147,7 +3151,7 @@ def _fit_shared_categories(
                         permutation_scores = sequence_ctc_permutation_scores(window_scores)
                         permutation_loss = torch.nn.functional.cross_entropy(permutation_scores, expected)
                         pairwise_loss = sequence_pairwise_loss(permutation_scores, expected)
-                        loss = ctc_loss + 1.0 * permutation_loss + pairwise_weight * pairwise_loss
+                        loss = compute_sequence_loss(ctc_loss, permutation_loss, pairwise_loss, pairwise_weight)
                         if training_statistics:
                             for key, component in (("ctc_loss_sum", ctc_loss),
                                                    ("permutation_loss_sum", permutation_loss),
@@ -3252,13 +3256,14 @@ def _fit_shared_categories(
                 }
                 if category == "sequence" and sequence_decoder == "ctc":
                     training_totals[category].update(
-                        ctc_loss=totals["ctc_loss_sum"] / totals["rows"],
+                        raw_ctc_loss=totals["ctc_loss_sum"] / totals["rows"],
+                        weighted_ctc_loss=0.25 * totals["ctc_loss_sum"] / totals["rows"],
                         permutation_loss=totals.get("permutation_loss_sum", 0) / totals["rows"],
-                        weighted_permutation_loss=totals.get("permutation_loss_sum", 0) / totals["rows"],
                         pairwise_loss=totals.get("pairwise_loss_sum", 0) / totals["rows"],
                         weighted_pairwise_loss=(
                             pairwise_weight * totals.get("pairwise_loss_sum", 0) / totals["rows"]
                         ),
+                        sequence_ctc_loss_weight=0.25,
                         sequence_permutation_loss_weight=1.0,
                         total_sequence_loss=totals["loss_sum"] / totals["rows"],
                     )
@@ -3279,6 +3284,7 @@ def _fit_shared_categories(
         if "sequence" in report and sequence_decoder == "ctc":
             report["sequence"].update(
                 training_objective="ctc_plus_permutation_ce_plus_marginalized_pairwise_bce",
+                sequence_ctc_loss_weight=0.25,
                 sequence_permutation_loss_weight=1.0,
                 sequence_pairwise_loss_weight=float(pairwise_weight),
             )
@@ -3292,6 +3298,7 @@ def _fit_shared_categories(
             if "sequence" in train_eval_report and sequence_decoder == "ctc":
                 train_eval_report["sequence"].update(
                     training_objective="ctc_plus_permutation_ce_plus_marginalized_pairwise_bce",
+                sequence_ctc_loss_weight=0.25,
                 sequence_permutation_loss_weight=1.0,
                     sequence_pairwise_loss_weight=float(pairwise_weight),
                 )

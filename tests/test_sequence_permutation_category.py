@@ -53,3 +53,19 @@ def test_category_conditioning():
     out.sum().backward()
     assert category.grad is not None
 
+
+import torch
+from cuhkx.stage2_head import compute_sequence_loss
+
+def test_sequence_loss_coefficients():
+    ctc_loss = torch.tensor(10.0)
+    permutation_loss = torch.tensor(5.0)
+    pairwise_loss = torch.tensor(2.0)
+    pairwise_weight = 0.1
+    
+    implemented = compute_sequence_loss(ctc_loss, permutation_loss, pairwise_loss, pairwise_weight)
+    expected = 0.25 * ctc_loss + 1.0 * permutation_loss + 0.1 * pairwise_loss
+    
+    assert torch.allclose(implemented, expected), f"Expected {expected}, got {implemented}"
+    assert torch.allclose(implemented, torch.tensor(2.5 + 5.0 + 0.2)), "Mathematical verification failed"
+
