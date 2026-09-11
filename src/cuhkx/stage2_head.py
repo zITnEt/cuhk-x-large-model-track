@@ -3047,6 +3047,18 @@ def _fit_shared_categories(
         train_rows = category_rows & ~validation
         training_indices[category] = torch.from_numpy(np.flatnonzero(train_rows)).long().to(device)
 
+    # Initialize GradNorm
+    category_names = list(training_indices)
+    category_to_idx = {c: i for i, c in enumerate(category_names)}
+    gradnorm_w = torch.ones(len(category_names), requires_grad=True, device=device)
+    gradnorm_opt = torch.optim.Adam([gradnorm_w], lr=0.001)
+    
+    gradnorm_ema_L = torch.zeros(len(category_names), device=device)
+    gradnorm_ema_G = torch.zeros(len(category_names), device=device)
+    gradnorm_L_0 = torch.zeros(len(category_names), device=device)
+    gradnorm_alpha = 1.5
+    gradnorm_beta = 0.95
+
     best_score = (-1.0, -1.0)
     best_state: dict[str, torch.Tensor] | None = None
     best_report: dict[str, dict[str, Any]] | None = None
@@ -3231,8 +3243,44 @@ def _fit_shared_categories(
                         )
                 if not torch.isfinite(loss):
                     raise FloatingPointError(f"Nonfinite loss in epoch {epoch + 1}, {category}")
+                
+                # GradNorm Asynchronous EMA Update
+                gradnorm_idx = category_to_idx[category]
+                shared_W = list(model.query_decoder[-1].parameters())
+                weighted_loss = gradnorm_w[gradnorm_idx].detach() * loss
+                
+                # We need the gradient norm of the loss w.r.t shared_W
+                grads = torch.autograd.grad(loss, shared_W, retain_graph=True)
+                raw_grad_norm = torch.norm(torch.stack([torch.norm(g) for g in grads]))
+                G_c = gradnorm_w[gradnorm_idx] * raw_grad_norm.detach()
+                
+                with torch.no_grad():
+                    if gradnorm_L_0[gradnorm_idx] == 0:
+                        gradnorm_L_0[gradnorm_idx] = loss.detach()
+                        gradnorm_ema_L[gradnorm_idx] = loss.detach()
+                        gradnorm_ema_G[gradnorm_idx] = G_c.detach()
+                    else:
+                        gradnorm_ema_L[gradnorm_idx] = gradnorm_beta * gradnorm_ema_L[gradnorm_idx] + (1 - gradnorm_beta) * loss.detach()
+                        gradnorm_ema_G[gradnorm_idx] = gradnorm_beta * gradnorm_ema_G[gradnorm_idx] + (1 - gradnorm_beta) * G_c.detach()
+                
+                gradnorm_loss_val = 0.0
+                if (gradnorm_L_0 > 0).all():
+                    L_tilde = gradnorm_ema_L / gradnorm_L_0
+                    r = L_tilde / L_tilde.mean()
+                    G_bar = gradnorm_ema_G.mean().detach()
+                    G_star_i = G_bar * (r[gradnorm_idx] ** gradnorm_alpha)
+                    
+                    gradnorm_opt.zero_grad()
+                    L_gradnorm = torch.abs(G_c - G_star_i)
+                    L_gradnorm.backward()
+                    gradnorm_opt.step()
+                    
+                    with torch.no_grad():
+                        gradnorm_w.copy_(gradnorm_w / gradnorm_w.sum() * len(category_names))
+                    gradnorm_loss_val = float(L_gradnorm.detach())
+
                 optimizer.zero_grad(set_to_none=True)
-                loss.backward()
+                weighted_loss.backward()
                 gradient_norm = torch.nn.utils.clip_grad_norm_(
                     clipping_parameters, max_norm=1.0, error_if_nonfinite=True
                 )
@@ -3243,12 +3291,20 @@ def _fit_shared_categories(
                     totals["loss_sum"] += float(loss.detach()) * len(batch)
                     totals["gradient_norm_sum"] += float(gradient_norm)
                     totals["clipped_batches"] += int(float(gradient_norm) > 1)
+                    totals["gradnorm_raw_grad_norm"] = totals.get("gradnorm_raw_grad_norm", 0.0) + float(raw_grad_norm.detach())
+                    totals["gradnorm_weighted_grad_norm"] = totals.get("gradnorm_weighted_grad_norm", 0.0) + float(G_c.detach())
+                    totals["gradnorm_loss"] = totals.get("gradnorm_loss", 0.0) + gradnorm_loss_val
+                    totals["gradnorm_weight"] = float(gradnorm_w[gradnorm_idx].detach())
             if training_statistics:
                 training_totals[category] = {
                     **totals, "mean_loss": totals["loss_sum"] / totals["rows"],
                     "mean_gradient_norm": totals["gradient_norm_sum"] / totals["batches"],
                     "clipped_fraction": totals["clipped_batches"] / totals["batches"],
                     "seconds": time.monotonic() - category_started,
+                    "unweighted_shared_grad_norm": totals.get("gradnorm_raw_grad_norm", 0) / totals["batches"],
+                    "weighted_shared_grad_norm": totals.get("gradnorm_weighted_grad_norm", 0) / totals["batches"],
+                    "gradnorm_loss": totals.get("gradnorm_loss", 0) / totals["batches"],
+                    "gradnorm_weight": totals.get("gradnorm_weight", 1.0),
                 }
                 if category == "sequence" and sequence_decoder == "ctc":
                     training_totals[category].update(
@@ -3262,6 +3318,42 @@ def _fit_shared_categories(
                         sequence_permutation_loss_weight=1.0,
                         total_sequence_loss=totals["loss_sum"] / totals["rows"],
                     )
+
+        if epoch in [0, 24, 49, 99, 149, 199] or epoch == epochs - 1:
+            with torch.enable_grad():
+                shared_W = list(model.query_decoder[-1].parameters())
+                diag_grads = []
+                for c in category_names:
+                    indices = training_indices[c]
+                    batch = indices[:batch_size]
+                    c_mask = _modality_dropout(modality_mask[batch], probability=0.0)
+                    c_vjepa = vjepa_video[batch] if vjepa_video is not None else None
+                    if c == "multi":
+                        opt, card = model.forward_multi(video[batch], text[batch], c_mask, vjepa_video=c_vjepa)
+                        exp = torch.from_numpy(_multi_target_indices(features.answers[batch.cpu().numpy()])).long().to(device)
+                        c_loss = torch.nn.functional.nll_loss(_multi_set_log_probabilities(opt, card), exp)
+                    elif c == "sequence":
+                        exp = torch.from_numpy(_sequence_target_indices(features.answers[batch.cpu().numpy()])).long().to(device)
+                        ws = model.forward_sequence(video[batch], text[batch], c_mask, vjepa_video=c_vjepa)
+                        if sequence_decoder == "ctc":
+                            from .sequence_ctc import sequence_ctc_loss, sequence_ctc_permutation_scores, sequence_pairwise_loss
+                            c_loss = sequence_ctc_loss(ws, exp) + torch.nn.functional.cross_entropy(sequence_ctc_permutation_scores(ws), exp) + pairwise_weight * sequence_pairwise_loss(sequence_ctc_permutation_scores(ws), exp)
+                        else:
+                            c_loss = _sequence_drop_dtw_loss(ws, exp, match_temperature=hyperparameters["sequence_match_temperature"], drop_percentile=hyperparameters["sequence_drop_percentile"], drop_dtw_temperature=hyperparameters["sequence_drop_dtw_temperature"]) + _sequence_clustering_loss(model.forward_sequence(video[batch], text[batch], c_mask, vjepa_video=c_vjepa, return_diagnostics=True)[1]["cluster_video"], model.forward_sequence(video[batch], text[batch], c_mask, vjepa_video=c_vjepa, return_diagnostics=True)[1]["cluster_text"], temperature=hyperparameters["sequence_cluster_temperature"])
+                    else:
+                        logits = model.forward_classification(c, video[batch], text[batch], c_mask, vjepa_video=c_vjepa)
+                        c_loss = torch.nn.functional.cross_entropy(logits.masked_fill(~option_mask[batch], float("-inf")), targets[batch].argmax(dim=1))
+                    g = torch.autograd.grad(c_loss, shared_W, retain_graph=False)
+                    diag_grads.append(torch.cat([x.flatten() for x in g]))
+                
+                cos_mat = torch.zeros(len(category_names), len(category_names))
+                for i in range(len(category_names)):
+                    for j in range(len(category_names)):
+                        cos_mat[i, j] = float(torch.nn.functional.cosine_similarity(diag_grads[i], diag_grads[j], dim=0))
+                training_totals["gradient_cosine_matrix"] = {
+                    "categories": category_names,
+                    "matrix": cos_mat.tolist()
+                }
 
         report = _shared_validation_report(
             model,

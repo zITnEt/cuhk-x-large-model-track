@@ -23,17 +23,11 @@ if (-not $StageRootResolved.StartsWith($ArtifactRootResolved, [System.StringComp
 if (-not (Test-Path -LiteralPath $KaggleExe)) {
     throw "Kaggle CLI not found at $KaggleExe"
 }
-if (-not (Test-Path -LiteralPath $FeatureFile)) {
-    throw "Training features not found at $FeatureFile"
-}
-if (-not (Test-Path -LiteralPath $UniVTGCheckpoint)) {
-    throw "UniVTG checkpoint not found. Run scripts/setup_univtg.py first."
-}
+
 
 & $PythonExe -c "from cuhkx.limu_bert import verify_files; verify_files()"
 if ($LASTEXITCODE -ne 0) { throw "Install and verify original LIMU-BERT before publishing." }
-& $PythonExe -c "from cuhkx.univtg import verify_univtg_checkpoint; verify_univtg_checkpoint()"
-if ($LASTEXITCODE -ne 0) { throw "Install and verify the official UniVTG checkpoint." }
+
 
 New-Item -ItemType Directory -Force -Path $StageRootResolved | Out-Null
 $Archive = Join-Path $StageRootResolved "cuhkx_project.tar.gz"
@@ -50,22 +44,7 @@ finally {
     Pop-Location
 }
 
-if (Test-Path -LiteralPath $FeatureLink) {
-    $ResolvedLink = (Resolve-Path -LiteralPath $FeatureLink).Path
-    if (-not $ResolvedLink.StartsWith($StageRootResolved, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to replace a staged file outside $StageRootResolved"
-    }
-    Remove-Item -LiteralPath $FeatureLink -Force
-}
-New-Item -ItemType HardLink -Path $FeatureLink -Target $FeatureFile | Out-Null
-if (Test-Path -LiteralPath $UniVTGLink) {
-    $ResolvedUniVTGLink = (Resolve-Path -LiteralPath $UniVTGLink).Path
-    if (-not $ResolvedUniVTGLink.StartsWith($StageRootResolved, [System.StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to replace a staged file outside $StageRootResolved"
-    }
-    Remove-Item -LiteralPath $UniVTGLink -Force
-}
-New-Item -ItemType HardLink -Path $UniVTGLink -Target $UniVTGCheckpoint | Out-Null
+
 Copy-Item -LiteralPath (Join-Path $KaggleFolder "dataset-metadata.json") -Destination $DatasetMetadata -Force
 
 if ($StageOnly) {

@@ -14,18 +14,18 @@ from cuhkx.stage2_head import (
     subject_cross_validation_masks,
 )
 
-HP_TRIAL_10 = {
-    "classification_learning_rate": 3.948596508984975e-05,
-    "multi_learning_rate": 0.00039473782575045384,
-    "sequence_learning_rate": 0.0005073370502488544,
-    "weight_decay": 0.0002471009079059991,
-    "dropout": 0.06523093815508889,
-    "modality_dropout": 0.07452854139831942,
-    "sequence_pairwise_loss_weight": 0.1,
-    "sequence_match_temperature": 1.0,
-    "sequence_drop_percentile": 30.0,
-    "sequence_drop_dtw_temperature": 0.1,
-    "sequence_cluster_temperature": 0.1,
+HP_TRIAL_29 = {
+    "classification_learning_rate": 0.000376,
+    "multi_learning_rate": 0.002205,
+    "sequence_learning_rate": 0.000345,
+    "weight_decay": 0.009359,
+    "dropout": 0.0, # Default since not specified
+    "modality_dropout": 0.0, # Default since not specified
+    "sequence_pairwise_loss_weight": 0.1, # Default in stage2.py usually
+    "sequence_match_temperature": 1.673936,
+    "sequence_drop_percentile": 43.853445,
+    "sequence_drop_dtw_temperature": 0.475712,
+    "sequence_cluster_temperature": 0.164023
 }
 
 def main():
@@ -78,7 +78,7 @@ def main():
             features,
             validation_mask,
             epochs=args.epochs,
-            hyperparameters=HP_TRIAL_10,
+            hyperparameters=HP_TRIAL_29,
             batch_size=16,
             sequence_decoder="ctc",
             epoch_callback=after_epoch,
