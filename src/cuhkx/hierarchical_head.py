@@ -260,7 +260,13 @@ class SharedCategoryMISTHead(nn.Module):
     def _streams(self, video, text, modality_mask, vjepa_video):
         if video.ndim != 4 or video.shape[1:] != (6, 64, 512):
             raise ValueError("Expected [B,6,64,512] native IV2/IMU/skeleton features")
-        if vjepa_video is None or vjepa_video.shape != (
+        if vjepa_video is None:
+            vjepa_video = torch.zeros(
+                (video.shape[0], 4, 32, self.config["vjepa_dimension"]),
+                dtype=video.dtype,
+                device=video.device,
+            )
+        elif vjepa_video.shape != (
             video.shape[0],
             4,
             32,
