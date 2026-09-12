@@ -52,7 +52,7 @@ from .submission import build_submission, validate_frame
 FEATURE_FORMAT_VERSION = 7
 HEAD_FORMAT_VERSION = 31
 MEDIA_CACHE_FORMAT_VERSION = 2
-PACKED_IMU_ENCODERS = (IMU_ENCODER, FULL_IMU_ENCODER)
+PACKED_IMU_ENCODERS = (IMU_ENCODER, FULL_IMU_ENCODER, "original_limu_bert_uci_magnetic_v1")
 DEFAULT_SEARCH_POINTS = 50
 DEFAULT_CV_FOLDS = 5
 DEFAULT_CV_SEARCH_POINTS = 10
@@ -1378,14 +1378,15 @@ class FeatureSet:
                         raise ValueError("Invalid LIMU-BERT embeddings or quality fields")
                     if np.any(imu[..., PACKED_DIM:] != 0):
                         raise ValueError("LIMU-BERT padding must be zero")
-                    from .limu_features import AUX_CHANNELS, DEVICE_DIM, EMBED_DIM
-
-                    if json.loads(imu_contract).get("aux_channels") != list(AUX_CHANNELS):
-                        raise ValueError("Rebuild IMU cache: expected twelve auxiliary fields")
-                    devices = imu[..., :QUALITY_START].reshape(*imu.shape[:-1], 5, DEVICE_DIM)
-                    availability = devices[..., EMBED_DIM + 12:]
-                    if (availability < 0).any() or (availability > 1).any():
-                        raise ValueError("Invalid IMU auxiliary availability")
+                    if imu_encoder != "original_limu_bert_uci_magnetic_v1":
+                        from .limu_features import AUX_CHANNELS, DEVICE_DIM, EMBED_DIM, QUALITY_START
+    
+                        if json.loads(imu_contract).get("aux_channels") != list(AUX_CHANNELS):
+                            raise ValueError("Rebuild IMU cache: expected twelve auxiliary fields")
+                        devices = imu[..., :QUALITY_START].reshape(*imu.shape[:-1], 5, DEVICE_DIM)
+                        availability = devices[..., EMBED_DIM + 12:]
+                        if (availability < 0).any() or (availability > 1).any():
+                            raise ValueError("Invalid IMU auxiliary availability")
             vjepa_video = data["vjepa_video"].astype(np.float32) if "vjepa_video" in data else None
             if vjepa_video is not None:
                 vjepa_video = _propagate_recording_vjepa_features(vjepa_video, paths)
