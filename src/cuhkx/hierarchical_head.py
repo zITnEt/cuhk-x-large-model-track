@@ -8,15 +8,18 @@ import torch
 from torch import nn
 
 from .joint_multi import cardinality_features, cardinality_head
-from .option_scorers import (
-    SINGLE_ANSWER_SCORER,
-    single_answer_scorer,
-    DELTA_SINGLE_ANSWER_SCORER,
-    delta_single_answer_scorer,
-)
 from .limu_features import IMU_ENCODER
+from .option_scorers import (
+    DELTA_SINGLE_ANSWER_SCORER,
+    SINGLE_ANSWER_SCORER,
+    delta_single_answer_scorer,
+    single_answer_scorer,
+)
 from .sensor_fusion import LimuSensorProjection
 from .stage2 import SINGLE_CHOICE_CATEGORIES
+from .stgcnpp import SKELETON_ENCODER as STGCNPP_ENCODER
+from .usdrl import EMBED_DIM as USDRL_DIM
+from .usdrl import SKELETON_ENCODER as USDRL_ENCODER
 
 
 def positions(windows, hidden, reference):
@@ -184,6 +187,8 @@ class SharedCategoryMISTHead(nn.Module):
             raise ValueError("Hierarchical head uses native timelines and no sensor Transformers")
         if sequence_decoder not in ("ctc", "drop_dtw"):
             raise ValueError("Unsupported sequence decoder")
+        if skeleton_encoder not in ("handcrafted", STGCNPP_ENCODER, USDRL_ENCODER):
+            raise ValueError(f"Unsupported skeleton encoder: {skeleton_encoder}")
         if hidden_dimension % heads or iterations < 1:
             raise ValueError("Invalid decoder width or depth")
         self.config = dict(
@@ -227,9 +232,10 @@ class SharedCategoryMISTHead(nn.Module):
             ]
         )
         self.limu_projection = LimuSensorProjection(hidden_dimension, dropout)
+        skeleton_width = USDRL_DIM if skeleton_encoder == USDRL_ENCODER else 512
         self.skeleton_projection = nn.Sequential(
-            nn.LayerNorm(512),
-            nn.Linear(512, hidden_dimension, bias=False),
+            nn.LayerNorm(skeleton_width),
+            nn.Linear(skeleton_width, hidden_dimension, bias=False),
             nn.LayerNorm(hidden_dimension),
         )
         self.modality_embedding = nn.Parameter(torch.randn(10, hidden_dimension) * 0.02)
@@ -239,8 +245,12 @@ class SharedCategoryMISTHead(nn.Module):
             [HierarchicalDecoderBlock(hidden_dimension, heads, dropout) for _ in range(iterations)]
         )
         self.final_norm = nn.LayerNorm(hidden_dimension)
-        
-        scorer_factory = delta_single_answer_scorer if single_choice_scorer == DELTA_SINGLE_ANSWER_SCORER else single_answer_scorer
+
+        scorer_factory = (
+            delta_single_answer_scorer
+            if single_choice_scorer == DELTA_SINGLE_ANSWER_SCORER
+            else single_answer_scorer
+        )
         self.classification_scorers = nn.ModuleDict(
             {c: scorer_factory(hidden_dimension, dropout) for c in SINGLE_CHOICE_CATEGORIES}
         )
@@ -255,7 +265,7 @@ class SharedCategoryMISTHead(nn.Module):
         if sequence_decoder == "ctc":
             self.sequence_blank_scorer = nn.Linear(hidden_dimension, 1)
 
-    def _streams(self, video, text, modality_mask, vjepa_video):
+    def _streams(self, video, text, modality_mask, vjepa_video, skeleton_video=None):
         if video.ndim != 4 or video.shape[1:] != (6, 64, 512):
             raise ValueError("Expected [B,6,64,512] native IV2/IMU/skeleton features")
         if vjepa_video is None or vjepa_video.shape != (
@@ -278,11 +288,19 @@ class SharedCategoryMISTHead(nn.Module):
             for i, s in enumerate(sources)
         ]
         imu, relevance, _ = self.limu_projection(video[:, 4], initial)
-        streams.extend([imu, self.skeleton_projection(video[:, 5])])
+        skeleton = video[:, 5]
+        if self.skeleton_encoder == USDRL_ENCODER:
+            expected = (video.shape[0], 64, USDRL_DIM)
+            if skeleton_video is None or skeleton_video.shape != expected:
+                raise ValueError(f"USDRL requires native temporal features shaped {expected}")
+            skeleton = skeleton_video
+        elif skeleton_video is not None:
+            raise ValueError("Native skeleton features are only valid with the USDRL encoder")
+        streams.extend([imu, self.skeleton_projection(skeleton)])
         weights.extend(
             [
                 relevance * modality_mask[:, 4, None],
-                (video[:, 5].abs().sum(-1) > 0).to(video.dtype) * modality_mask[:, 5, None],
+                (skeleton.abs().sum(-1) > 0).to(video.dtype) * modality_mask[:, 5, None],
             ]
         )
         streams = [
@@ -312,17 +330,35 @@ class SharedCategoryMISTHead(nn.Module):
         modality_mask,
         *,
         vjepa_video=None,
+        skeleton_video=None,
         category="single",
         return_weights=False,
     ):
-        initial, streams, weights = self._streams(video, text, modality_mask, vjepa_video)
+        initial, streams, weights = self._streams(
+            video, text, modality_mask, vjepa_video, skeleton_video
+        )
         query, evidence, diagnostics = self._decode(initial, streams, weights, category)
         result = (initial, query, evidence)
         return (*result, diagnostics) if return_weights else result
 
-    def forward_classification(self, category, video, text, modality_mask, *, vjepa_video=None, return_diagnostics=False):
+    def forward_classification(
+        self,
+        category,
+        video,
+        text,
+        modality_mask,
+        *,
+        vjepa_video=None,
+        skeleton_video=None,
+        return_diagnostics=False,
+    ):
         initial, query, _ = self._encode(
-            video, text, modality_mask, vjepa_video=vjepa_video, category=category
+            video,
+            text,
+            modality_mask,
+            vjepa_video=vjepa_video,
+            skeleton_video=skeleton_video,
+            category=category,
         )
         diagnostics = {}
         if self.config["single_choice_scorer"] == DELTA_SINGLE_ANSWER_SCORER:
@@ -330,14 +366,14 @@ class SharedCategoryMISTHead(nn.Module):
             delta_q = query - q_initial_norm
             scorer_features = torch.cat([query, delta_q, query * delta_q], dim=-1)
             logits = self.classification_scorers[category](scorer_features).squeeze(-1)
-            
+
             if return_diagnostics:
                 with torch.no_grad():
                     norm_initial = torch.linalg.norm(q_initial_norm, dim=-1)
                     norm_final = torch.linalg.norm(query, dim=-1)
                     norm_delta = torch.linalg.norm(delta_q, dim=-1)
                     cos_sim = torch.nn.functional.cosine_similarity(q_initial_norm, query, dim=-1)
-                    
+
                     diagnostics = {
                         "q_initial_norm": q_initial_norm,
                         "q_final": query,
@@ -350,14 +386,19 @@ class SharedCategoryMISTHead(nn.Module):
                     }
         else:
             logits = self.classification_scorers[category](query).squeeze(-1)
-            
+
         if return_diagnostics:
             return logits, diagnostics
         return logits
 
-    def forward_multi(self, video, text, modality_mask, *, vjepa_video=None):
+    def forward_multi(self, video, text, modality_mask, *, vjepa_video=None, skeleton_video=None):
         _, query, _ = self._encode(
-            video, text, modality_mask, vjepa_video=vjepa_video, category="multi"
+            video,
+            text,
+            modality_mask,
+            vjepa_video=vjepa_video,
+            skeleton_video=skeleton_video,
+            category="multi",
         )
         # Independent membership logits; no softmax over answer options.
         option = self.multi_option_scorer(query).squeeze(-1)
@@ -365,11 +406,20 @@ class SharedCategoryMISTHead(nn.Module):
         return option, count
 
     def forward_sequence(
-        self, video, text, modality_mask, *, vjepa_video=None, return_diagnostics=False
+        self,
+        video,
+        text,
+        modality_mask,
+        *,
+        vjepa_video=None,
+        skeleton_video=None,
+        return_diagnostics=False,
     ):
         if text.shape[1] != 4:
             raise ValueError("Sequence decoding requires four action candidates")
-        initial, streams, weights = self._streams(video, text, modality_mask, vjepa_video)
+        initial, streams, weights = self._streams(
+            video, text, modality_mask, vjepa_video, skeleton_video
+        )
         # Time-conditioned queries retrieve from unchanged native memories.
         query = initial[:, :, None] + positions(64, initial.shape[-1], initial)[None, None]
         timeline, evidence, diagnostics = self._decode(query, streams, weights, "sequence")

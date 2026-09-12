@@ -47,12 +47,14 @@ from .stage2 import (
     windows_for_category,
 )
 from .stgcnpp import SKELETON_ENCODER
+from .usdrl import SKELETON_ENCODER as USDRL_ENCODER
 from .submission import build_submission, validate_frame
 
 FEATURE_FORMAT_VERSION = 7
 HEAD_FORMAT_VERSION = 31
 MEDIA_CACHE_FORMAT_VERSION = 2
 PACKED_IMU_ENCODERS = (IMU_ENCODER, FULL_IMU_ENCODER)
+PRETRAINED_SKELETON_ENCODERS = (SKELETON_ENCODER, USDRL_ENCODER)
 DEFAULT_SEARCH_POINTS = 50
 DEFAULT_CV_FOLDS = 5
 DEFAULT_CV_SEARCH_POINTS = 10
@@ -1257,6 +1259,7 @@ class FeatureSet:
     skeleton_encoder: str = "handcrafted"
     skeleton_contract: str = ""
     vjepa_video: np.ndarray | None = None
+    skeleton_video: np.ndarray | None = None
 
     @classmethod
     def load(cls, path: Path) -> FeatureSet:
@@ -1343,8 +1346,17 @@ class FeatureSet:
                                 if "skeleton_encoder" in data else "handcrafted")
             skeleton_contract = (str(data["skeleton_contract"].item())
                                  if "skeleton_contract" in data else "")
-            if skeleton_encoder not in ("handcrafted", SKELETON_ENCODER):
+            if skeleton_encoder not in ("handcrafted", *PRETRAINED_SKELETON_ENCODERS):
                 raise ValueError(f"Unsupported cached skeleton encoder: {skeleton_encoder}")
+            skeleton_video = None
+            if skeleton_encoder == USDRL_ENCODER:
+                from .usdrl_features import validate_native_cache
+
+                skeleton_video = validate_native_cache(
+                    data, video, modality_mask, window_counts
+                )
+            elif "skeleton_video" in data:
+                raise ValueError("Native skeleton features require the USDRL encoder tag")
             if skeleton_encoder == SKELETON_ENCODER:
                 if modalities != STAGE2_MULTIMODAL_MODALITIES or video.shape[-1] != 512:
                     raise ValueError("ST-GCN++ requires the six-stream 512-wide cache")
@@ -1411,6 +1423,7 @@ class FeatureSet:
                 skeleton_encoder=skeleton_encoder,
                 skeleton_contract=skeleton_contract,
                 vjepa_video=vjepa_video,
+                skeleton_video=skeleton_video,
             )
 
 
@@ -2682,6 +2695,7 @@ def _shared_validation_report(
     hyperparameters: dict[str, float],
     batch_size: int = HEAD_TRAINING_BATCH_SIZE,
     vjepa_video: torch.Tensor | None = None,
+    skeleton_video: torch.Tensor | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Evaluate all tasks at one common shared-backbone checkpoint."""
     report: dict[str, dict[str, Any]] = {}
@@ -2697,17 +2711,23 @@ def _shared_validation_report(
             category_text = text[indices]
             category_modalities = modality_mask[indices]
             category_vjepa = vjepa_video[indices] if vjepa_video is not None else None
+            category_skeleton = (
+                skeleton_video[indices] if skeleton_video is not None
+                else video[indices, 5]
+            )
             if category == "multi":
                 if category_vjepa is not None:
                     option_logits, cardinality_logits = _batched_forward(
-                        lambda v, t, m, vj: model.forward_multi(
-                            v, t, m, vjepa_video=vj
+                        lambda v, t, m, vj, sk: model.forward_multi(
+                            v, t, m, vjepa_video=vj,
+                            skeleton_video=sk if skeleton_video is not None else None
                         ),
                         batch_size,
                         category_video,
                         category_text,
                         category_modalities,
                         category_vjepa,
+                        category_skeleton,
                     )
                 else:
                     option_logits, cardinality_logits = _batched_forward(
@@ -2740,14 +2760,16 @@ def _shared_validation_report(
             elif category == "sequence":
                 if category_vjepa is not None:
                     window_scores = _batched_forward(
-                        lambda v, t, m, vj: model.forward_sequence(
-                            v, t, m, vjepa_video=vj
+                        lambda v, t, m, vj, sk: model.forward_sequence(
+                            v, t, m, vjepa_video=vj,
+                            skeleton_video=sk if skeleton_video is not None else None
                         ),
                         batch_size,
                         category_video,
                         category_text,
                         category_modalities,
                         category_vjepa,
+                        category_skeleton,
                     )
                 else:
                     window_scores = _batched_forward(model.forward_sequence, batch_size,
@@ -2814,14 +2836,16 @@ def _shared_validation_report(
             else:
                 if category_vjepa is not None:
                     logits = _batched_forward(
-                        lambda v, t, m, vj: model.forward_classification(
-                            category, v, t, m, vjepa_video=vj
+                        lambda v, t, m, vj, sk: model.forward_classification(
+                            category, v, t, m, vjepa_video=vj,
+                            skeleton_video=sk if skeleton_video is not None else None
                         ),
                         batch_size,
                         category_video,
                         category_text,
                         category_modalities,
                         category_vjepa,
+                        category_skeleton,
                     )
                 else:
                     logits = _batched_forward(
@@ -2966,6 +2990,10 @@ def _fit_shared_categories(
     video = _normalized_feature_tensor(
         features.video, device=device, imu_encoder=features.imu_encoder
     )
+    skeleton_video = (
+        torch.from_numpy(features.skeleton_video).float().to(device)
+        if features.skeleton_video is not None else None
+    )
     text = _normalized_feature_tensor(features.text, device=device)
     modality_mask = torch.from_numpy(features.modality_mask).bool().to(device)
 
@@ -3075,6 +3103,7 @@ def _fit_shared_categories(
         best_report = _shared_validation_report(
             model, features, validation, video, text, modality_mask, option_mask,
             targets, hyperparameters, batch_size=batch_size, vjepa_video=vjepa_video,
+            skeleton_video=skeleton_video,
         )
         best_score = _aggregate_validation_accuracy(best_report)
         best_state = _capture_module_state(model)
@@ -3107,12 +3136,15 @@ def _fit_shared_categories(
                     ),
                 )
                 batch_vjepa = vjepa_video[batch] if vjepa_video is not None else None
+                batch_skeleton = (
+                    skeleton_video[batch] if skeleton_video is not None else None
+                )
                 if category == "multi":
                     option_logits, cardinality_logits = model.forward_multi(
                         video[batch],
                         text[batch],
                         training_modality_mask,
-                        vjepa_video=batch_vjepa,
+                        vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                     )
                     expected = torch.from_numpy(
                         _multi_target_indices(features.answers[batch.cpu().numpy()])
@@ -3126,7 +3158,7 @@ def _fit_shared_categories(
                             video[batch],
                             text[batch],
                             training_modality_mask,
-                            vjepa_video=batch_vjepa,
+                            vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                         )
                         loss = rdrop_loss(
                             _multi_set_log_probabilities(option_logits, cardinality_logits),
@@ -3142,7 +3174,7 @@ def _fit_shared_categories(
                         video[batch],
                         text[batch],
                         training_modality_mask,
-                        vjepa_video=batch_vjepa,
+                        vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                         return_diagnostics=True,
                     )
                     if sequence_decoder == "ctc":
@@ -3181,7 +3213,7 @@ def _fit_shared_categories(
                             video[batch],
                             text[batch],
                             training_modality_mask,
-                            vjepa_video=batch_vjepa,
+                            vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                             category="emotion",
                         )
                         logits = model.classification_scorers[category](emotion_query).squeeze(-1)
@@ -3191,7 +3223,7 @@ def _fit_shared_categories(
                             video[batch],
                             text[batch],
                             training_modality_mask,
-                            vjepa_video=batch_vjepa,
+                            vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                         )
                     loss = torch.nn.functional.cross_entropy(
                         logits.masked_fill(~option_mask[batch], float("-inf")),
@@ -3220,7 +3252,7 @@ def _fit_shared_categories(
                             video[batch],
                             text[batch],
                             training_modality_mask,
-                            vjepa_video=batch_vjepa,
+                            vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                         )
                         loss = rdrop_loss(
                             torch.log_softmax(
@@ -3280,6 +3312,7 @@ def _fit_shared_categories(
             hyperparameters,
             batch_size=batch_size,
             vjepa_video=vjepa_video,
+            skeleton_video=skeleton_video,
         )
         if "sequence" in report and sequence_decoder == "ctc":
             report["sequence"].update(
@@ -3294,6 +3327,7 @@ def _fit_shared_categories(
             train_eval_report = _shared_validation_report(
                 model, features, ~validation, video, text, modality_mask, option_mask,
                 targets, hyperparameters, batch_size=batch_size, vjepa_video=vjepa_video,
+                skeleton_video=skeleton_video,
             )
             if "sequence" in train_eval_report and sequence_decoder == "ctc":
                 train_eval_report["sequence"].update(
@@ -3592,6 +3626,10 @@ def _write_prediction_diagnostics(
     video = _normalized_feature_tensor(
         features.video, device=device, imu_encoder=features.imu_encoder
     )
+    skeleton_video = (
+        torch.from_numpy(features.skeleton_video).float().to(device)
+        if features.skeleton_video is not None else None
+    )
     text = _normalized_feature_tensor(features.text, device=device)
     modality_mask = torch.from_numpy(features.modality_mask).bool().to(device)
     vjepa_video = (
@@ -3635,9 +3673,14 @@ def _write_prediction_diagnostics(
                     with torch.inference_mode():
                         def predict(method):
                             return _batched_forward(
-                                lambda v, t, m, j: method(v, t, m, vjepa_video=j),
+                                lambda v, t, m, j, sk: method(
+                                    v, t, m, vjepa_video=j,
+                                    skeleton_video=sk if skeleton_video is not None else None
+                                ),
                                 16, video[indices], text[indices], modality_mask[indices],
                                 vjepa_video[indices],
+                                (skeleton_video[indices] if skeleton_video is not None
+                                 else video[indices, 5]),
                             )
 
                         if category == "multi":
@@ -4111,6 +4154,7 @@ def _apply_saved_shared_classification(
     model: SharedCategoryMISTHead,
     *,
     vjepa_video: np.ndarray | None = None,
+    skeleton_video: np.ndarray | None = None,
 ) -> np.ndarray:
     with torch.inference_mode():
         logits = model.forward_classification(
@@ -4118,6 +4162,10 @@ def _apply_saved_shared_classification(
             torch.from_numpy(video[None]).float(),
             torch.from_numpy(text[None]).float(),
             torch.from_numpy(modality_mask[None]).bool(),
+            skeleton_video=(
+                torch.from_numpy(skeleton_video[None]).float()
+                if skeleton_video is not None else None
+            ),
             vjepa_video=(
                 torch.from_numpy(vjepa_video[None]).float()
                 if vjepa_video is not None
@@ -4134,12 +4182,17 @@ def _apply_saved_shared_multi(
     model: SharedCategoryMISTHead,
     *,
     vjepa_video: np.ndarray | None = None,
+    skeleton_video: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     with torch.inference_mode():
         option_logits, cardinality_logits = model.forward_multi(
             torch.from_numpy(video[None]).float(),
             torch.from_numpy(text[None]).float(),
             torch.from_numpy(modality_mask[None]).bool(),
+            skeleton_video=(
+                torch.from_numpy(skeleton_video[None]).float()
+                if skeleton_video is not None else None
+            ),
             vjepa_video=(
                 torch.from_numpy(vjepa_video[None]).float()
                 if vjepa_video is not None
@@ -4157,12 +4210,17 @@ def _apply_saved_shared_sequence(
     model: SharedCategoryMISTHead,
     *,
     vjepa_video: np.ndarray | None = None,
+    skeleton_video: np.ndarray | None = None,
 ) -> np.ndarray:
     with torch.inference_mode():
         window_scores = model.forward_sequence(
             torch.from_numpy(video[None]).float(),
             torch.from_numpy(text[None]).float(),
             torch.from_numpy(modality_mask[None]).bool(),
+            skeleton_video=(
+                torch.from_numpy(skeleton_video[None]).float()
+                if skeleton_video is not None else None
+            ),
             vjepa_video=(
                 torch.from_numpy(vjepa_video[None]).float()
                 if vjepa_video is not None
@@ -4275,6 +4333,10 @@ def build_predictions(
             if features.vjepa_video is not None
             else None
         )
+        skeleton_windows = (
+            features.skeleton_video[index, :row_windows]
+            if features.skeleton_video is not None else None
+        )
         saved_heads = [heads["shared"] for heads in head_sets]
         saved = saved_heads[0]
 
@@ -4290,7 +4352,7 @@ def build_predictions(
                         text,
                         modality_mask,
                         shared_models[fold],
-                        vjepa_video=vjepa_windows,
+                        vjepa_video=vjepa_windows, skeleton_video=skeleton_windows,
                     )
                     fold_set_scores.append(
                         _numpy_multi_set_log_probabilities(option_logits, cardinality_logits)
@@ -4323,7 +4385,7 @@ def build_predictions(
                         text,
                         modality_mask,
                         shared_models[fold],
-                        vjepa_video=vjepa_windows,
+                        vjepa_video=vjepa_windows, skeleton_video=skeleton_windows,
                     )
                     if shared_models[fold].sequence_decoder == "ctc":
                         candidate_score_rows.append(sequence_ctc_permutation_scores(
@@ -4377,7 +4439,7 @@ def build_predictions(
                         text,
                         modality_mask,
                         shared_models[fold],
-                        vjepa_video=vjepa_windows,
+                        vjepa_video=vjepa_windows, skeleton_video=skeleton_windows,
                     )
                     for fold, fold_saved in enumerate(saved_heads)
                 ]

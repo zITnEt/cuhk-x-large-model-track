@@ -1,0 +1,19 @@
+{
+  "id": "zafarnematov/cuhkx-usdrl-5fold-training",
+  "title": "CUHK-X USDRL 5-Fold Training",
+  "code_file": "usdrl-5fold-training.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_internet": "false",
+  "machine_shape": "NvidiaTeslaT4",
+  "dataset_sources": [
+    "zafarnematov/cuhkx-usdrl-training-assets"
+  ],
+  "competition_sources": [
+    "cuhk-x-competition-large-model-track"
+  ],
+  "kernel_sources": [],
+  "model_sources": []
+}
