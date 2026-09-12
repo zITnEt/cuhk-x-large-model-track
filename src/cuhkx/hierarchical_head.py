@@ -400,7 +400,7 @@ class SharedCategoryMISTHead(nn.Module):
         if self.sequence_decoder == "ctc":
             scores = torch.cat([scores, self.sequence_blank_scorer(timeline.mean(1))], -1)
         if return_diagnostics:
-            fused = (evidence * diagnostics["modality_weights"][..., None]).sum(2)
+            fused = (evidence * diagnostics["modality_weights"][..., None]).sum(-2)
             diagnostics.update(
                 cluster_video=fused.reshape(video.shape[0], 4, 64, -1).mean(1), cluster_text=initial
             )
