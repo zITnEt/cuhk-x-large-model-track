@@ -108,7 +108,7 @@ def prepare_manifest(
                 raise ValueError("Calibration subjects overlap validation")
             if not np.any(calibration & (cache["categories"].astype(str) == "multi")):
                 raise ValueError("Calibration partition has no multi questions")
-    points = _sample_uniform_hyperparameters(points=50, seed=seed)
+    points = _sample_uniform_hyperparameters(points=35, seed=seed)
     active_parameters = (
         ACTIVE_HYPERPARAMETERS[:4] if sequence_decoder == "ctc" else ACTIVE_HYPERPARAMETERS
     )
@@ -120,7 +120,7 @@ def prepare_manifest(
         }
         for i, point in enumerate(points)
     ]
-    assert len({json.dumps(t["hyperparameters"], sort_keys=True) for t in trials}) == 50
+    assert len({json.dumps(t["hyperparameters"], sort_keys=True) for t in trials}) == 35
     payload = {
         "format": 1,
         "head_format": HEAD_FORMAT_VERSION,
