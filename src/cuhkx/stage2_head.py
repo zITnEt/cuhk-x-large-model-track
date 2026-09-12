@@ -2875,7 +2875,10 @@ def _batched_forward(method: Callable, batch_size: int, *inputs: torch.Tensor):
     pieces = [
         method(
             *(
-                value[start : start + batch_size].to(target_device)
+                value[start : start + batch_size].to(
+                    target_device,
+                    dtype=torch.float32 if value.is_floating_point() else value.dtype,
+                )
                 if target_device is not None and value.device != target_device
                 else value[start : start + batch_size]
                 for value in inputs
@@ -2892,7 +2895,12 @@ def _batched_forward(method: Callable, batch_size: int, *inputs: torch.Tensor):
 def _normalized_feature_tensor(values: np.ndarray, *, device: str,
                                imu_encoder: str = "handcrafted") -> torch.Tensor:
     """Copy features once, then L2-normalize them without a full-size temporary."""
-    tensor = torch.from_numpy(values).to(device=device, dtype=torch.float32, copy=True)
+    if device == "cpu" and np.issubdtype(values.dtype, np.floating):
+        # Share the float16 archive storage. Mini-batches are promoted to float32 when
+        # transferred to CUDA, avoiding a multi-gigabyte duplicate in host memory.
+        tensor = torch.from_numpy(values)
+    else:
+        tensor = torch.from_numpy(values).to(device=device, dtype=torch.float32, copy=True)
     norms = torch.linalg.vector_norm(tensor, dim=-1, keepdim=True).clamp_min_(1e-12)
     if imu_encoder in PACKED_IMU_ENCODERS:
         # Preserve native per-device embeddings and absolute coverage/gap fields.
@@ -3153,15 +3161,17 @@ def _fit_shared_categories(
                     ),
                 )
                 batch_vjepa = (
-                    vjepa_video[feature_batch].to(device) if vjepa_video is not None else None
+                    vjepa_video[feature_batch].to(device=device, dtype=torch.float32)
+                    if vjepa_video is not None
+                    else None
                 )
                 batch_skeleton = (
-                    skeleton_video[feature_batch].to(device)
+                    skeleton_video[feature_batch].to(device=device, dtype=torch.float32)
                     if skeleton_video is not None
                     else None
                 )
-                batch_video = video[feature_batch].to(device)
-                batch_text = text[feature_batch].to(device)
+                batch_video = video[feature_batch].to(device=device, dtype=torch.float32)
+                batch_text = text[feature_batch].to(device=device, dtype=torch.float32)
                 if category == "multi":
                     option_logits, cardinality_logits = model.forward_multi(
                         batch_video,
