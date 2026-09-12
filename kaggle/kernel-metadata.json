@@ -9,7 +9,7 @@
   "enable_internet": "false",
   "machine_shape": "NvidiaTeslaT4",
   "dataset_sources": [
-    "zafarnematov/cuhkx-limu9-training-assets"
+    "zafarnematov/cuhkx-vjepa-features"
   ],
   "competition_sources": [
     "cuhk-x-competition-large-model-track"
