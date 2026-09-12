@@ -21,7 +21,7 @@ HP_TRIAL_10 = {
     "weight_decay": 0.0002471009079059991,
     "dropout": 0.06523093815508889,
     "modality_dropout": 0.07452854139831942,
-    "sequence_pairwise_loss_weight": 0.1,
+    "sequence_pairwise_loss_weight": 2.0,
     "sequence_match_temperature": 1.0,
     "sequence_drop_percentile": 30.0,
     "sequence_drop_dtw_temperature": 0.1,
