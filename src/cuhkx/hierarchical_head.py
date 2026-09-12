@@ -44,11 +44,11 @@ class EvidenceFusion(nn.Module):
 
     def forward(self, query, evidence, valid):
         tagged = evidence + self.identity
-        logits = self.score(torch.cat([query.unsqueeze(2).expand_as(tagged), tagged], -1))
-        logits = logits.squeeze(-1).masked_fill(~valid[:, None], -1e4)
-        weights = logits.softmax(-1) * valid[:, None]
+        logits = self.score(torch.cat([query.unsqueeze(-2).expand_as(tagged), tagged], -1))
+        logits = logits.squeeze(-1).masked_fill((~valid).view(valid.shape[0], *([1]*(logits.ndim-3)), valid.shape[-1]), -1e4)
+        weights = logits.softmax(-1) * valid.view(valid.shape[0], *([1]*(logits.ndim-3)), valid.shape[-1])
         weights = weights / weights.sum(-1, keepdim=True).clamp_min(1e-8)
-        return (evidence * weights[..., None]).sum(2), weights
+        return (evidence * weights[..., None]).sum(-2), weights
 
 
 class HierarchicalDecoderBlock(nn.Module):
