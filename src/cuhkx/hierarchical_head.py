@@ -69,8 +69,6 @@ class HierarchicalDecoderBlock(nn.Module):
                 for _ in range(4)
             ]
         )
-        self.pair_fusions = nn.ModuleList([EvidenceFusion(hidden, 2) for _ in range(4)])
-        self.modality_fusion = EvidenceFusion(hidden, 6)
         self.ffn_norm = nn.LayerNorm(hidden)
         self.ffn = nn.Sequential(
             nn.Linear(hidden, hidden * 4),
@@ -84,21 +82,17 @@ class HierarchicalDecoderBlock(nn.Module):
         return self.cross_attention[self.STREAM_ATTENTION_GROUPS[stream_index]]
 
     def forward(self, query, streams, token_weights, category):
-        original_shape = query.shape
-        if query.ndim == 4:
-            b, c, t, h = query.shape
-            actions = query.permute(0, 2, 1, 3).reshape(b * t, c, h)
-        else:
-            actions = query
+        # query is [B, T, 10, H]
+        b, t, s, h = query.shape
+        actions = query.permute(0, 2, 1, 3).reshape(b * s, t, h)
         normalized = self.action_norm(actions)
         related = self.action_attention(normalized, normalized, normalized, need_weights=False)[0]
         actions = actions + self.dropout(related)
-        if query.ndim == 4:
-            query = actions.reshape(b, t, c, h).permute(0, 2, 1, 3)
-        else:
-            query = actions
-        query = query.reshape(query.shape[0], -1, query.shape[-1])
+        
+        query = actions.reshape(b, s, t, h).permute(0, 2, 1, 3)
         q = self.query_norm(query)
+        conditioning = q + category[:, None, None, :]
+        
         retrieved, available = [], []
         for stream_index, (norm, stream, weights) in enumerate(
             zip(self.memory_norms, streams, token_weights, strict=True)
@@ -109,33 +103,23 @@ class HierarchicalDecoderBlock(nn.Module):
             safe = valid.clone()
             safe[~present, 0] = True
             memory = norm(stream).masked_fill(~valid[..., None], 0)
+            
+            q_stream = conditioning[:, :, stream_index, :]
             update = attention(
-                q, memory, memory * weights[..., None], key_padding_mask=~safe, need_weights=False
+                q_stream, memory, memory * weights[..., None], key_padding_mask=~safe, need_weights=False
             )[0]
             retrieved.append(update.masked_fill(~present[:, None, None], 0))
             available.append(present)
+            
+        updated_queries = torch.stack(retrieved, 2)
+        query = query + self.dropout(updated_queries)
+        
+        query_flat = query.permute(0, 2, 1, 3).reshape(b * s, t, h)
+        query_flat = query_flat + self.dropout(self.ffn(self.ffn_norm(query_flat)))
+        query = query_flat.reshape(b, s, t, h).permute(0, 2, 1, 3)
+        
         availability = torch.stack(available, 1)
-        conditioning = q + category[:, None]
-        evidence, pair_weights = [], []
-        for i, fusion in enumerate(self.pair_fusions):
-            pair = torch.stack([retrieved[i], retrieved[i + 4]], 2)
-            fused, weights = fusion(conditioning, pair, availability[:, [i, i + 4]])
-            evidence.append(fused)
-            pair_weights.append(weights)
-        evidence.extend(retrieved[8:])
-        evidence = torch.stack(evidence, 2)
-        six_valid = torch.cat([availability[:, :4] | availability[:, 4:8], availability[:, 8:]], 1)
-        update, modality_weights = self.modality_fusion(conditioning, evidence, six_valid)
-        query = query + self.dropout(update)
-        query = query + self.dropout(self.ffn(self.ffn_norm(query)))
-        return (
-            query.reshape(original_shape),
-            evidence,
-            {
-                "pair_weights": torch.stack(pair_weights, 2),
-                "modality_weights": modality_weights,
-            },
-        )
+        return query, availability
 
 
 class SharedCategoryMISTHead(nn.Module):
@@ -230,6 +214,11 @@ class SharedCategoryMISTHead(nn.Module):
         self.modality_embedding = nn.Parameter(torch.randn(10, hidden_dimension) * 0.02)
         self.category_embedding = nn.Embedding(len(self.categories), hidden_dimension)
         self.embedding_dropout = nn.Dropout(dropout)
+        
+        self.pair_fusions = nn.ModuleList([EvidenceFusion(hidden_dimension, 2) for _ in range(4)])
+        self.modality_fusion = EvidenceFusion(hidden_dimension, 6)
+        self.query_norm_fusion = nn.LayerNorm(hidden_dimension)
+        
         self.query_decoder = nn.ModuleList(
             [HierarchicalDecoderBlock(hidden_dimension, heads, dropout) for _ in range(iterations)]
         )
@@ -295,10 +284,40 @@ class SharedCategoryMISTHead(nn.Module):
             device=query.device,
             dtype=torch.long,
         )
-        conditioning = self.category_embedding(ids)
+        conditioning_base = self.category_embedding(ids)
+        
+        # Expand query to 10 parallel streams [B, T, 10, H]
+        query_10 = query.unsqueeze(2).expand(-1, -1, 10, -1).clone()
+        
         for block in self.query_decoder:
-            query, evidence, diagnostics = block(query, streams, weights, conditioning)
-        return self.final_norm(query), evidence, diagnostics
+            query_10, availability = block(query_10, streams, weights, conditioning_base)
+            
+        # Prepare conditioning for EvidenceFusion from the averaged queries
+        conditioning = self.query_norm_fusion(query_10.mean(2)) + conditioning_base[:, None, :]
+        
+        # Late Evidence Fusion
+        evidence, pair_weights = [], []
+        for i, fusion in enumerate(self.pair_fusions):
+            pair = torch.stack([query_10[:, :, i, :], query_10[:, :, i + 4, :]], 2)
+            fused, pair_w = fusion(conditioning, pair, availability[:, [i, i + 4]])
+            evidence.append(fused)
+            pair_weights.append(pair_w)
+            
+        evidence.extend([query_10[:, :, 8, :], query_10[:, :, 9, :]])
+        evidence = torch.stack(evidence, 2)
+        six_valid = torch.cat([availability[:, :4] | availability[:, 4:8], availability[:, 8:]], 1)
+        
+        update, modality_weights = self.modality_fusion(conditioning, evidence, six_valid)
+        
+        # Residual update on the base query
+        final_query = query + self.embedding_dropout(update)
+        
+        diagnostics = {
+            "pair_weights": torch.stack(pair_weights, 2),
+            "modality_weights": modality_weights,
+        }
+        
+        return self.final_norm(final_query), evidence, diagnostics
 
     def _encode(
         self,
