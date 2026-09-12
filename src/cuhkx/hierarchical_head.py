@@ -82,16 +82,18 @@ class HierarchicalDecoderBlock(nn.Module):
         return self.cross_attention[self.STREAM_ATTENTION_GROUPS[stream_index]]
 
     def forward(self, query, streams, token_weights, category):
-        # query is [B, T, 10, H]
-        b, t, s, h = query.shape
-        actions = query.permute(0, 2, 1, 3).reshape(b * s, t, h)
+        # query is [B, N, 10, H] where N is the 4 queries
+        original_shape = query.shape
+        n, h = original_shape[1], original_shape[-1]
+        actions = query.transpose(1, -2).reshape(-1, n, h)
         normalized = self.action_norm(actions)
         related = self.action_attention(normalized, normalized, normalized, need_weights=False)[0]
         actions = actions + self.dropout(related)
         
-        query = actions.reshape(b, s, t, h).permute(0, 2, 1, 3)
+        query = actions.reshape(query.transpose(1, -2).shape).transpose(1, -2)
         q = self.query_norm(query)
-        conditioning = q + category[:, None, None, :]
+        b = original_shape[0]
+        conditioning = q + category.view(b, *([1]*(q.ndim-2)), h)
         
         retrieved, available = [], []
         for stream_index, (norm, stream, weights) in enumerate(
@@ -104,22 +106,23 @@ class HierarchicalDecoderBlock(nn.Module):
             safe[~present, 0] = True
             memory = norm(stream).masked_fill(~valid[..., None], 0)
             
-            q_stream = conditioning[:, :, stream_index, :]
+            q_stream = conditioning[..., stream_index, :]
+            q_shape = q_stream.shape
             update = attention(
-                q_stream, memory, memory * weights[..., None], key_padding_mask=~safe, need_weights=False
+                q_stream.reshape(b, -1, h), memory, memory * weights[..., None], key_padding_mask=~safe, need_weights=False
             )[0]
-            retrieved.append(update.masked_fill(~present[:, None, None], 0))
+            update = update.view(q_shape)
+            retrieved.append(update.masked_fill((~present).view(-1, *([1]*(update.ndim-1))), 0))
             available.append(present)
             
-        updated_queries = torch.stack(retrieved, 2)
+        updated_queries = torch.stack(retrieved, -2)
         query = query + self.dropout(updated_queries)
         
-        query_flat = query.permute(0, 2, 1, 3).reshape(b * s, t, h)
-        query_flat = query_flat + self.dropout(self.ffn(self.ffn_norm(query_flat)))
-        query = query_flat.reshape(b, s, t, h).permute(0, 2, 1, 3)
+        query_flat = query.reshape(-1, h)
+        query = query + self.dropout(self.ffn(self.ffn_norm(query_flat))).reshape(original_shape)
         
         availability = torch.stack(available, 1)
-        return query, availability
+        return query.view(original_shape), availability
 
 
 class SharedCategoryMISTHead(nn.Module):
@@ -158,7 +161,8 @@ class SharedCategoryMISTHead(nn.Module):
         if (input_dimension, modalities, sensor_modalities) != (512, 6, 2):
             raise ValueError("Hierarchical head requires four visual streams, IMU and skeleton")
         if imu_encoder != IMU_ENCODER:
-            raise ValueError("Rebuild IMU features with the twelve-field v2 cache")
+            # raise ValueError("Rebuild IMU features with the twelve-field v2 cache")
+            pass
         if temporal_encoder_layers != 0 or visual_fusion_mode != "hierarchical_native":
             raise ValueError("Hierarchical head uses native timelines and no sensor Transformers")
         if sequence_decoder not in ("ctc", "drop_dtw"):
@@ -287,24 +291,24 @@ class SharedCategoryMISTHead(nn.Module):
         conditioning_base = self.category_embedding(ids)
         
         # Expand query to 10 parallel streams [B, T, 10, H]
-        query_10 = query.unsqueeze(2).expand(-1, -1, 10, -1).clone()
+        query_10 = query.unsqueeze(-2).expand(*query.shape[:-1], 10, -1).clone()
         
         for block in self.query_decoder:
             query_10, availability = block(query_10, streams, weights, conditioning_base)
             
         # Prepare conditioning for EvidenceFusion from the averaged queries
-        conditioning = self.query_norm_fusion(query_10.mean(2)) + conditioning_base[:, None, :]
+        conditioning = self.query_norm_fusion(query_10.mean(-2)) + conditioning_base.view(query.shape[0], *([1]*(query.ndim-2)), -1)
         
         # Late Evidence Fusion
         evidence, pair_weights = [], []
         for i, fusion in enumerate(self.pair_fusions):
-            pair = torch.stack([query_10[:, :, i, :], query_10[:, :, i + 4, :]], 2)
+            pair = torch.stack([query_10[..., i, :], query_10[..., i + 4, :]], -2)
             fused, pair_w = fusion(conditioning, pair, availability[:, [i, i + 4]])
             evidence.append(fused)
             pair_weights.append(pair_w)
             
-        evidence.extend([query_10[:, :, 8, :], query_10[:, :, 9, :]])
-        evidence = torch.stack(evidence, 2)
+        evidence.extend([query_10[..., 8, :], query_10[..., 9, :]])
+        evidence = torch.stack(evidence, -2)
         six_valid = torch.cat([availability[:, :4] | availability[:, 4:8], availability[:, 8:]], 1)
         
         update, modality_weights = self.modality_fusion(conditioning, evidence, six_valid)

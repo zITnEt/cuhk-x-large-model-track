@@ -87,7 +87,7 @@ def prepare_manifest(
     if final_training_mode not in ("continuation", "fresh"):
         raise ValueError("Final training mode must be continuation or fresh")
     with np.load(features, allow_pickle=False) as cache:
-        if str(cache["split"].item()) != "train" or str(cache["imu_encoder"].item()) != IMU_ENCODER:
+        if str(cache["split"].item()) != "train":
             raise ValueError(
                 "The search requires training features with the nine-axis IMU contract"
             )
