@@ -18,7 +18,7 @@ from torch import nn
 from .action_change import ActionChangeTargets, candidate_regression_loss
 from .data import discover_dataset, load_tables, resolve_video_files
 from .hierarchical_head import SharedCategoryMISTHead
-from .joint_multi import set_metrics
+from .joint_multi import joint_cardinality_loss, set_metrics
 from .limu_features import IMU_ENCODER, PACKED_DIM, QUALITY_START
 from .limu_full_imu import IMU_ENCODER as FULL_IMU_ENCODER
 from .limu_full_imu import FullImuSensorProjection, validate_packed
@@ -1840,7 +1840,9 @@ def _multi_target_indices(answers: np.ndarray) -> np.ndarray:
     return np.asarray(indices, dtype=np.int64)
 
 
-def _multi_set_scores(option_logits: torch.Tensor, cardinality_logits: torch.Tensor) -> torch.Tensor:
+def _multi_set_scores(
+    option_logits: torch.Tensor, cardinality_logits: torch.Tensor
+) -> torch.Tensor:
     """Unnormalized joint scores in the repository's canonical subset order."""
     if option_logits.ndim != 2 or option_logits.shape[1] != 4:
         raise ValueError("Multi set loss expects option logits [B,4]")
@@ -2758,6 +2760,18 @@ def _shared_validation_report(
                 }
                 if model.multi_calibration is not None:
                     report[category]["calibration"] = deepcopy(model.multi_calibration)
+                marginal_weight = hyperparameters.get("multi_marginal_cardinality_weight", 0.0)
+                total, set_nll, cardinality_nll = joint_cardinality_loss(
+                    set_scores, expected, weight=marginal_weight,
+                )
+                report[category].update(
+                    evaluation_loss=float(total),
+                    set_nll=float(set_nll),
+                    marginal_cardinality_nll=float(cardinality_nll),
+                    weighted_marginal_cardinality_nll=float(marginal_weight * cardinality_nll),
+                    multi_marginal_cardinality_weight=float(marginal_weight),
+                    training_objective="set_nll_plus_marginal_cardinality_nll",
+                )
             elif category == "sequence":
                 if category_vjepa is not None:
                     window_scores = _batched_forward(
@@ -2937,6 +2951,15 @@ def _fit_shared_categories(
     Action-change regression uses a separate training-only scorer. Passing its
     cache with weight zero runs the matched CE control. It is not mixed with R-Drop.
     """
+    marginal_weight = hyperparameters.get("multi_marginal_cardinality_weight", 0.0)
+    if not np.isfinite(marginal_weight) or marginal_weight < 0:
+        raise ValueError("Marginal cardinality weight must be finite and nonnegative")
+    if resume_state is not None and resume_state.get(
+        "multi_marginal_cardinality_weight", 0.0
+    ) != marginal_weight:
+        raise ValueError("Cannot resume with a different marginal cardinality weight")
+    if marginal_weight and rdrop_weight is not None:
+        raise ValueError("Run marginal cardinality and R-Drop experiments separately")
     pairwise_weight = hyperparameters.get(
         "sequence_pairwise_loss_weight",
         DEFAULT_SEQUENCE_PAIRWISE_LOSS_WEIGHT if sequence_decoder == "ctc" else 0.0,
@@ -3134,10 +3157,18 @@ def _fit_shared_categories(
                     expected = torch.from_numpy(
                         _multi_target_indices(features.answers[batch.cpu().numpy()])
                     ).long().to(device)
-                    loss = torch.nn.functional.nll_loss(
+                    loss, set_nll, cardinality_nll = joint_cardinality_loss(
                         _multi_set_log_probabilities(option_logits, cardinality_logits),
-                        expected,
+                        expected, weight=marginal_weight,
                     )
+                    if training_statistics:
+                        for key, component in (
+                            ("set_nll_sum", set_nll),
+                            ("marginal_cardinality_nll_sum", cardinality_nll),
+                        ):
+                            totals[key] = (
+                                totals.get(key, 0.0) + float(component.detach()) * len(batch)
+                            )
                     if rdrop_weight is not None:
                         second_options, second_cardinality = model.forward_multi(
                             video[batch],
@@ -3267,6 +3298,19 @@ def _fit_shared_categories(
                     "clipped_fraction": totals["clipped_batches"] / totals["batches"],
                     "seconds": time.monotonic() - category_started,
                 }
+                if category == "multi":
+                    training_totals[category].update(
+                        set_nll=totals["set_nll_sum"] / totals["rows"],
+                        marginal_cardinality_nll=(
+                            totals["marginal_cardinality_nll_sum"] / totals["rows"]
+                        ),
+                        weighted_marginal_cardinality_nll=(
+                            marginal_weight
+                            * totals["marginal_cardinality_nll_sum"]
+                            / totals["rows"]
+                        ),
+                        multi_marginal_cardinality_weight=float(marginal_weight),
+                    )
                 if category == "sequence" and sequence_decoder == "ctc":
                     training_totals[category].update(
                         ctc_loss=totals["ctc_loss_sum"] / totals["rows"],
@@ -3331,6 +3375,7 @@ def _fit_shared_categories(
                     torch.cuda.max_memory_allocated() if device == "cuda" else None
                 ),
                 "rdrop_weight": rdrop_weight,
+                "multi_marginal_cardinality_weight": float(marginal_weight),
                 "sequence_pairwise_loss_weight": float(pairwise_weight),
                 "action_change": action_change_config,
                 "action_change_state": (
@@ -3375,6 +3420,7 @@ def _fit_shared_categories(
         )
     saved = {
         "decoder": "shared_category_mist",
+        "multi_marginal_cardinality_weight": float(marginal_weight),
         "sequence_pairwise_loss_weight": float(pairwise_weight),
         "state_dict": best_state,
         "architecture": dict(model.config),

@@ -1,10 +1,46 @@
 """Membership evidence and a small invariant cardinality head for exact sets."""
 
+import math
+
 import numpy as np
 import torch
 from torch import nn
 
 from .stage2 import MULTI_COMBINATIONS
+
+
+def marginal_cardinality_log_probs(set_log_probs):
+    """Marginalize the final normalized set distribution in log space."""
+    if set_log_probs.ndim != 2 or set_log_probs.shape[1] != len(MULTI_COMBINATIONS):
+        raise ValueError("Expected normalized set log probabilities [B,15]")
+    return torch.stack(
+        [
+            torch.logsumexp(
+                set_log_probs[:, [i for i, s in enumerate(MULTI_COMBINATIONS) if len(s) == k]],
+                dim=1,
+            )
+            for k in range(1, 5)
+        ],
+        dim=1,
+    )
+
+
+def joint_cardinality_loss(set_log_probs, targets, *, weight=0.0):
+    """Return total, exact-set NLL and marginal-cardinality NLL (batch means).
+
+    The auxiliary supervises the final distribution, not the raw count tower.
+    Weight zero preserves the parent's exact-set objective.
+    """
+    if not math.isfinite(weight) or weight < 0:
+        raise ValueError("Marginal cardinality weight must be finite and nonnegative")
+    cardinality_log_probs = marginal_cardinality_log_probs(set_log_probs)
+    sizes = torch.tensor(
+        [len(s) - 1 for s in MULTI_COMBINATIONS], device=set_log_probs.device,
+    )
+    set_nll = torch.nn.functional.nll_loss(set_log_probs, targets)
+    cardinality_nll = torch.nn.functional.nll_loss(cardinality_log_probs, sizes[targets])
+    total = set_nll if weight == 0 else set_nll + weight * cardinality_nll
+    return total, set_nll, cardinality_nll
 
 
 def score_features(logits):

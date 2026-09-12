@@ -138,7 +138,8 @@ def test_auxiliary_fields_angles_quaternion_and_missing_height():
     assert PACKED_DIM == 490
 
 
-def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch):
+@pytest.mark.parametrize("marginal_weight", [0.0, 0.3])
+def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch, marginal_weight):
     import json
     from copy import deepcopy
 
@@ -178,6 +179,7 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
     monkeypatch.setattr(head, "SharedCategoryMISTHead", small)
     validation = np.arange(n) % 2 == 1
     params = head._sample_uniform_hyperparameters(points=1, seed=1)[0]
+    params["multi_marginal_cardinality_weight"] = marginal_weight
     progress = []
     saved, report = head._fit_shared_categories(
         features,
@@ -191,6 +193,16 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
     )
     assert progress[0]["train_eval_report"]
     assert progress[0]["training_statistics"]
+    multi_stats = progress[0]["training_statistics"]["multi"]
+    assert multi_stats["mean_loss"] == pytest.approx(
+        multi_stats["set_nll"] + marginal_weight * multi_stats["marginal_cardinality_nll"],
+        rel=1e-5,
+    )
+    assert report["multi"]["evaluation_loss"] == pytest.approx(
+        report["multi"]["set_nll"]
+        + marginal_weight * report["multi"]["marginal_cardinality_nll"], rel=1e-5,
+    )
+    assert saved["shared"]["multi_marginal_cardinality_weight"] == marginal_weight
     sequence_stats = progress[0]["training_statistics"]["sequence"]
     assert sequence_stats["total_sequence_loss"] == pytest.approx(
         sequence_stats["ctc_loss"] + 0.1 * sequence_stats["pairwise_loss"], rel=1e-5
@@ -258,6 +270,12 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
             epochs=2,
             sequence_decoder="ctc",
             hyperparameters={**params, "sequence_pairwise_loss_weight": 0.2},
+            resume_state=all_progress[0],
+        )
+    with pytest.raises(ValueError, match="different marginal cardinality weight"):
+        head._fit_shared_categories(
+            features, validation, epochs=2, sequence_decoder="ctc",
+            hyperparameters={**params, "multi_marginal_cardinality_weight": marginal_weight + 0.1},
             resume_state=all_progress[0],
         )
     with pytest.raises(ValueError, match="Format-31"):

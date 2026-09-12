@@ -45,7 +45,8 @@ def test_actual_width_shapes_and_backward():
     ]:
         assert p.grad is not None and torch.isfinite(p.grad).all() and p.grad.abs().sum() > 0
     assert sum(p.numel() for p in model.multi_cardinality_rho.parameters()) == 34710
-    assert sum(p.numel() for p in model.parameters()) == 6446873
+    # The auxiliary objective adds no modules or parameters.
+    assert sum(p.numel() for p in model.parameters()) == 6779161
 
 
 def test_full_width_decoder_backward():
