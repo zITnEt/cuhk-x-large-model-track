@@ -3099,6 +3099,8 @@ def _fit_shared_categories(
         torch.set_rng_state(resume_state["rng_state"].cpu())
         if device == "cuda" and resume_state["cuda_rng_states"]:
             torch.cuda.set_rng_state_all([state.cpu() for state in resume_state["cuda_rng_states"]])
+        # Release temporary checkpoint containers once the live states are restored.
+        del resume_state
     elif initial_state_dict is not None:
         best_report = _shared_validation_report(
             model, features, validation, video, text, modality_mask, option_mask,

@@ -75,12 +75,12 @@ def train(features_path, output, *, session_hours=10.5):
         np.random.seed(42 + fold)
         torch.manual_seed(42 + fold)
         resume_path = directory / "resume.pt"
-        resume = (
+        resume_metadata = (
             torch.load(resume_path, map_location="cpu", weights_only=True)
             if resume_path.exists()
             else None
         )
-        if resume is not None:
+        if resume_metadata is not None:
             # Discard history newer than the last fully persisted optimizer state.
             history_path = directory / "history.jsonl"
             if history_path.exists():
@@ -91,9 +91,10 @@ def train(features_path, output, *, session_hours=10.5):
                     "".join(
                         json.dumps(r) + "\n"
                         for r in records
-                        if r["epochs_trained"] <= resume["epochs_trained"]
+                        if r["epochs_trained"] <= resume_metadata["epochs_trained"]
                     )
                 )
+            del resume_metadata
 
         def after_epoch(progress):
             atomic_save(resume_path, progress)
@@ -143,7 +144,13 @@ def train(features_path, output, *, session_hours=10.5):
             sequence_decoder="ctc",
             training_statistics=True,
             epoch_callback=after_epoch,
-            resume_state=resume,
+            # Load as a temporary argument so restored checkpoint tensors can be freed
+            # immediately instead of remaining referenced by this training loop.
+            resume_state=(
+                torch.load(resume_path, map_location="cpu", weights_only=True)
+                if resume_path.exists()
+                else None
+            ),
             train_on_all_data=False,
         )
         checkpoint = {
