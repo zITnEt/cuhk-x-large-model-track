@@ -2705,15 +2705,21 @@ def _shared_validation_report(
             selected_np = (features.categories == category) & validation
             if not selected_np.any():
                 continue
-            selected = torch.from_numpy(selected_np).to(video.device)
-            indices = torch.where(selected)[0]
-            category_video = video[indices]
-            category_text = text[indices]
-            category_modalities = modality_mask[indices]
-            category_vjepa = vjepa_video[indices] if vjepa_video is not None else None
+            indices_cpu = torch.from_numpy(np.flatnonzero(selected_np)).long()
+            feature_indices = indices_cpu.to(video.device)
+            device_indices = indices_cpu.to(modality_mask.device)
+            category_video = video[feature_indices]
+            category_text = text[feature_indices]
+            category_modalities = modality_mask[device_indices]
+            category_vjepa = (
+                vjepa_video[indices_cpu.to(vjepa_video.device)]
+                if vjepa_video is not None
+                else None
+            )
             category_skeleton = (
-                skeleton_video[indices] if skeleton_video is not None
-                else video[indices, 5]
+                skeleton_video[indices_cpu.to(skeleton_video.device)]
+                if skeleton_video is not None
+                else video[feature_indices, 5]
             )
             if category == "multi":
                 if category_vjepa is not None:
@@ -2735,7 +2741,7 @@ def _shared_validation_report(
                         category_video, category_text, category_modalities
                     )
                 expected_np = _multi_target_indices(features.answers[selected_np])
-                expected = torch.from_numpy(expected_np).long().to(video.device)
+                expected = torch.from_numpy(expected_np).long().to(modality_mask.device)
                 option_t, count_t = temperature_pair(model.multi_calibration)
                 set_scores = _multi_set_log_probabilities(
                     option_logits / option_t, cardinality_logits / count_t
@@ -2777,10 +2783,12 @@ def _shared_validation_report(
                     )
                 expected = torch.from_numpy(
                     _sequence_target_indices(features.answers[selected_np])
-                ).long().to(video.device)
+                ).long().to(modality_mask.device)
                 if model.sequence_decoder == "ctc":
                     scores = sequence_ctc_permutation_scores(window_scores)
-                    pairwise = torch.as_tensor(SEQUENCE_PAIRWISE_TARGETS, device=video.device)
+                    pairwise = torch.as_tensor(
+                        SEQUENCE_PAIRWISE_TARGETS, device=modality_mask.device
+                    )
                     report[category] = {
                         "rows": int((features.categories == category).sum()),
                         "validation_rows": int(selected_np.sum()),
@@ -2854,8 +2862,8 @@ def _shared_validation_report(
                     )
                 exact = _validation_accuracy(
                     logits,
-                    option_mask[indices],
-                    targets[indices],
+                    option_mask[device_indices],
+                    targets[device_indices],
                     category,
                 )
                 report[category] = {
