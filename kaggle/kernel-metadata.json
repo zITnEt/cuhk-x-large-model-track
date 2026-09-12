@@ -1,6 +1,6 @@
 {
   "id": "zafarnematov/cuhkx-stage2-head-training",
-  "title": "CUHK-X Stage 2 Head Training",
+  "title": "cuhkx-stage2-head-training",
   "code_file": "stage2-head-training.ipynb",
   "language": "python",
   "kernel_type": "notebook",
@@ -9,7 +9,7 @@
   "enable_internet": "false",
   "machine_shape": "NvidiaTeslaT4",
   "dataset_sources": [
-    "zafarnematov/cuhkx-stage2-training-assets"
+    "zafarnematov/cuhkx-limu9-training-assets"
   ],
   "competition_sources": [
     "cuhk-x-competition-large-model-track"

@@ -79,9 +79,12 @@ $KernelStatus = (& $KaggleExe kernels status $KernelRef 2>&1 | Out-String).Trim(
 if ($LASTEXITCODE -ne 0) { throw "Cannot access Kaggle notebook: $KernelStatus" }
 if ($KernelStatus -match "(?i)running|queued") { throw "Notebook is active; wait before publishing: $KernelStatus" }
 
+$oldErrPref = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
 $DatasetListing = (& $KaggleExe datasets files $DatasetRef --csv 2>&1 | Out-String).Trim()
+$ErrorActionPreference = $oldErrPref
 $DatasetExists = $LASTEXITCODE -eq 0
-if (-not $DatasetExists -and $DatasetListing -notmatch "(?i)404|not found") {
+if (-not $DatasetExists -and $DatasetListing -notmatch "(?i)404|403|not found|forbidden") {
     throw "Cannot access Kaggle dataset: $DatasetListing"
 }
 if ($DatasetExists) {

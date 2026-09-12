@@ -1379,7 +1379,7 @@ class FeatureSet:
                     if np.any(imu[..., PACKED_DIM:] != 0):
                         raise ValueError("LIMU-BERT padding must be zero")
                     if imu_encoder != "original_limu_bert_uci_magnetic_v1":
-                        from .limu_features import AUX_CHANNELS, DEVICE_DIM, EMBED_DIM, QUALITY_START
+                        from .limu_features import AUX_CHANNELS, DEVICE_DIM, EMBED_DIM
     
                         if json.loads(imu_contract).get("aux_channels") != list(AUX_CHANNELS):
                             raise ValueError("Rebuild IMU cache: expected twelve auxiliary fields")
