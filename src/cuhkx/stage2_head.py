@@ -17,7 +17,6 @@ from torch import nn
 
 from .action_change import ActionChangeTargets, candidate_regression_loss
 from .data import discover_dataset, load_tables, resolve_video_files
-from .hierarchical_head import SharedCategoryMISTHead
 from .joint_multi import set_metrics
 from .limu_features import IMU_ENCODER, PACKED_DIM, QUALITY_START
 from .limu_full_imu import IMU_ENCODER as FULL_IMU_ENCODER
@@ -807,7 +806,7 @@ class PreviousSharedCategoryMISTHead(nn.Module):
             raise ValueError("Sequence temporal layers must be positive")
         if not 0 <= sensor_modalities <= modalities:
             raise ValueError("Sensor modality count must be between zero and all modalities")
-        if imu_encoder not in ("handcrafted", *PACKED_IMU_ENCODERS):
+        if imu_encoder not in ("handcrafted", *PACKED_IMU_ENCODERS, "original_limu_bert_uci_magnetic_v1"):
             raise ValueError(f"Unsupported IMU encoder: {imu_encoder}")
         if skeleton_encoder not in ("handcrafted", SKELETON_ENCODER):
             raise ValueError(f"Unsupported skeleton encoder: {skeleton_encoder}")
@@ -880,7 +879,7 @@ class PreviousSharedCategoryMISTHead(nn.Module):
             ]
         )
         self.limu_projection = (
-            LimuSensorProjection(hidden_dimension, dropout) if imu_encoder == IMU_ENCODER else None
+            LimuSensorProjection(hidden_dimension, dropout) if imu_encoder in PACKED_IMU_ENCODERS and imu_encoder != FULL_IMU_ENCODER else None
         )
         if imu_encoder == FULL_IMU_ENCODER:
             self.limu_projection = FullImuSensorProjection(hidden_dimension, dropout)
@@ -1028,9 +1027,9 @@ class PreviousSharedCategoryMISTHead(nn.Module):
         
         iv2_video = video[:, :visual_modalities]
 
-        if visual_modalities and vjepa_video is None:
+        if visual_modalities and self.config["visual_fusion_mode"] != "iv2_only" and vjepa_video is None:
             raise ValueError("vjepa_video must be provided for visual modalities")
-        if visual_modalities and (
+        if visual_modalities and self.config["visual_fusion_mode"] != "iv2_only" and (
             vjepa_video.ndim != 4
             or vjepa_video.shape[:2] != (video.shape[0], visual_modalities)
             or vjepa_video.shape[2] <= 0
@@ -1360,7 +1359,7 @@ class FeatureSet:
                     raise ValueError("Skeleton availability disagrees with its temporal features")
                 if np.any(valid_bins & (np.arange(stored_windows)[None] >= window_counts[:, None])):
                     raise ValueError("Skeleton features extend past the question's window count")
-            if imu_encoder not in ("handcrafted", *PACKED_IMU_ENCODERS):
+            if imu_encoder not in ("handcrafted", *PACKED_IMU_ENCODERS, "original_limu_bert_uci_magnetic_v1"):
                 raise ValueError(f"Unsupported cached IMU encoder: {imu_encoder}")
             if imu_encoder in PACKED_IMU_ENCODERS:
                 if modalities != STAGE2_MULTIMODAL_MODALITIES or video.shape[-1] != 512:
@@ -1378,14 +1377,15 @@ class FeatureSet:
                         raise ValueError("Invalid LIMU-BERT embeddings or quality fields")
                     if np.any(imu[..., PACKED_DIM:] != 0):
                         raise ValueError("LIMU-BERT padding must be zero")
-                    from .limu_features import AUX_CHANNELS, DEVICE_DIM, EMBED_DIM
-
-                    if json.loads(imu_contract).get("aux_channels") != list(AUX_CHANNELS):
-                        raise ValueError("Rebuild IMU cache: expected twelve auxiliary fields")
-                    devices = imu[..., :QUALITY_START].reshape(*imu.shape[:-1], 5, DEVICE_DIM)
-                    availability = devices[..., EMBED_DIM + 12:]
-                    if (availability < 0).any() or (availability > 1).any():
-                        raise ValueError("Invalid IMU auxiliary availability")
+                    if imu_encoder != "original_limu_bert_uci_magnetic_v1":
+                        from .limu_features import AUX_CHANNELS, DEVICE_DIM, EMBED_DIM
+    
+                        if json.loads(imu_contract).get("aux_channels") != list(AUX_CHANNELS):
+                            raise ValueError("Rebuild IMU cache: expected twelve auxiliary fields")
+                        devices = imu[..., :QUALITY_START].reshape(*imu.shape[:-1], 5, DEVICE_DIM)
+                        availability = devices[..., EMBED_DIM + 12:]
+                        if (availability < 0).any() or (availability > 1).any():
+                            raise ValueError("Invalid IMU auxiliary availability")
             vjepa_video = data["vjepa_video"].astype(np.float32) if "vjepa_video" in data else None
             if vjepa_video is not None:
                 vjepa_video = _propagate_recording_vjepa_features(vjepa_video, paths)
@@ -2671,7 +2671,7 @@ def _sample_uniform_hyperparameters(
 
 
 def _shared_validation_report(
-    model: SharedCategoryMISTHead,
+    model: PreviousSharedCategoryMISTHead,
     features: FeatureSet,
     validation: np.ndarray,
     video: torch.Tensor,
@@ -2974,7 +2974,7 @@ def _fit_shared_categories(
     sensor_modalities = sum(
         modality in STAGE2_SENSOR_MODALITIES for modality in features.modalities
     )
-    model = SharedCategoryMISTHead(
+    model = PreviousSharedCategoryMISTHead(
         video.shape[-1],
         video.shape[1],
         sensor_modalities=sensor_modalities,
@@ -2982,6 +2982,7 @@ def _fit_shared_categories(
         skeleton_encoder=features.skeleton_encoder,
         sequence_decoder=sequence_decoder,
         dropout=hyperparameters.get("dropout", MIST_DROPOUT),
+        visual_fusion_mode="iv2_only",
     ).to(device)
     if initial_state_dict is not None:
         model.load_state_dict(initial_state_dict, strict=True)
@@ -3154,7 +3155,6 @@ def _fit_shared_categories(
                         return_diagnostics=True,
                     )
                     if sequence_decoder == "ctc":
-                        from .sequence_ctc import sequence_ctc_permutation_scores
                         ctc_loss = sequence_ctc_loss(window_scores, expected)
                         permutation_scores = sequence_ctc_permutation_scores(window_scores)
                         permutation_loss = torch.nn.functional.cross_entropy(permutation_scores, expected)
@@ -3247,7 +3247,7 @@ def _fit_shared_categories(
                 # GradNorm Asynchronous EMA Update
                 gradnorm_idx = category_to_idx[category]
                 shared_W = list(model.query_decoder[-1].parameters())
-                weighted_loss = gradnorm_w[gradnorm_idx].detach() * loss
+                weighted_loss = float(gradnorm_w[gradnorm_idx].item()) * loss
                 
                 # We need the gradient norm of the loss w.r.t shared_W
                 grads = torch.autograd.grad(loss, shared_W, retain_graph=True)
@@ -3336,7 +3336,6 @@ def _fit_shared_categories(
                         exp = torch.from_numpy(_sequence_target_indices(features.answers[batch.cpu().numpy()])).long().to(device)
                         ws = model.forward_sequence(video[batch], text[batch], c_mask, vjepa_video=c_vjepa)
                         if sequence_decoder == "ctc":
-                            from .sequence_ctc import sequence_ctc_loss, sequence_ctc_permutation_scores, sequence_pairwise_loss
                             c_loss = sequence_ctc_loss(ws, exp) + torch.nn.functional.cross_entropy(sequence_ctc_permutation_scores(ws), exp) + pairwise_weight * sequence_pairwise_loss(sequence_ctc_permutation_scores(ws), exp)
                         else:
                             c_loss = _sequence_drop_dtw_loss(ws, exp, match_temperature=hyperparameters["sequence_match_temperature"], drop_percentile=hyperparameters["sequence_drop_percentile"], drop_dtw_temperature=hyperparameters["sequence_drop_dtw_temperature"]) + _sequence_clustering_loss(model.forward_sequence(video[batch], text[batch], c_mask, vjepa_video=c_vjepa, return_diagnostics=True)[1]["cluster_video"], model.forward_sequence(video[batch], text[batch], c_mask, vjepa_video=c_vjepa, return_diagnostics=True)[1]["cluster_text"], temperature=hyperparameters["sequence_cluster_temperature"])
@@ -4170,7 +4169,7 @@ def _apply_saved_sequence_head(
     return window_scores[0].cpu().numpy()
 
 
-def _load_saved_shared_head(saved: dict[str, Any]) -> SharedCategoryMISTHead:
+def _load_saved_shared_head(saved: dict[str, Any]) -> PreviousSharedCategoryMISTHead:
     if saved.get("decoder") != "shared_category_mist":
         raise ValueError("Checkpoint does not contain the shared category MIST model")
     if saved.get("architecture", {}).get("architecture_version") != HEAD_FORMAT_VERSION:
@@ -4181,7 +4180,7 @@ def _load_saved_shared_head(saved: dict[str, Any]) -> SharedCategoryMISTHead:
         )
     if saved["architecture"].get("multi_formulation") != "joint_15_set_v1":
         raise ValueError("Old Multi checkpoint: use its original source; joint_15_set_v1 required")
-    model = SharedCategoryMISTHead(**dict(saved["architecture"]))
+    model = PreviousSharedCategoryMISTHead(**dict(saved["architecture"]))
     model.load_state_dict(saved["state_dict"], strict=True)
     temperature_pair(saved.get("multi_calibration"))
     model.multi_calibration = deepcopy(saved.get("multi_calibration"))
@@ -4193,7 +4192,7 @@ def _apply_saved_shared_classification(
     video: np.ndarray,
     text: np.ndarray,
     modality_mask: np.ndarray,
-    model: SharedCategoryMISTHead,
+    model: PreviousSharedCategoryMISTHead,
     *,
     vjepa_video: np.ndarray | None = None,
 ) -> np.ndarray:
@@ -4216,7 +4215,7 @@ def _apply_saved_shared_multi(
     video: np.ndarray,
     text: np.ndarray,
     modality_mask: np.ndarray,
-    model: SharedCategoryMISTHead,
+    model: PreviousSharedCategoryMISTHead,
     *,
     vjepa_video: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
@@ -4239,7 +4238,7 @@ def _apply_saved_shared_sequence(
     video: np.ndarray,
     text: np.ndarray,
     modality_mask: np.ndarray,
-    model: SharedCategoryMISTHead,
+    model: PreviousSharedCategoryMISTHead,
     *,
     vjepa_video: np.ndarray | None = None,
 ) -> np.ndarray:
