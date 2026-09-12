@@ -2871,8 +2871,18 @@ def _shared_validation_report(
 
 def _batched_forward(method: Callable, batch_size: int, *inputs: torch.Tensor):
     """Bound evaluation activations just as training batches are bounded."""
-    pieces = [method(*(value[start:start + batch_size] for value in inputs))
-              for start in range(0, inputs[0].shape[0], batch_size)]
+    target_device = next((value.device for value in inputs if value.device.type != "cpu"), None)
+    pieces = [
+        method(
+            *(
+                value[start : start + batch_size].to(target_device)
+                if target_device is not None and value.device != target_device
+                else value[start : start + batch_size]
+                for value in inputs
+            )
+        )
+        for start in range(0, inputs[0].shape[0], batch_size)
+    ]
     if isinstance(pieces[0], tuple):
         return tuple(torch.cat([piece[index] for piece in pieces])
                      for index in range(len(pieces[0])))
@@ -2987,19 +2997,23 @@ def _fit_shared_categories(
     if resume_state is not None and resume_state.get("action_change") != action_change_config:
         raise ValueError("Cannot resume with different action-change settings or targets")
     device = "cuda" if torch.cuda.is_available() else "cpu"
+    # The native USDRL archive is large enough that retaining every feature stream on an
+    # 8 GB GPU leaves no room for model state. Keep the caches normalized on the host and
+    # transfer only the active mini-batch; all model arithmetic remains float32.
+    feature_device = "cpu" if device == "cuda" and features.skeleton_video is not None else device
     video = _normalized_feature_tensor(
-        features.video, device=device, imu_encoder=features.imu_encoder
+        features.video, device=feature_device, imu_encoder=features.imu_encoder
     )
     skeleton_video = (
-        torch.from_numpy(features.skeleton_video).float().to(device)
+        torch.from_numpy(features.skeleton_video).float().to(feature_device)
         if features.skeleton_video is not None else None
     )
-    text = _normalized_feature_tensor(features.text, device=device)
+    text = _normalized_feature_tensor(features.text, device=feature_device)
     modality_mask = torch.from_numpy(features.modality_mask).bool().to(device)
 
     vjepa_video = None
     if hasattr(features, "vjepa_video") and features.vjepa_video is not None:
-        vjepa_video = _normalized_feature_tensor(features.vjepa_video, device=device)
+        vjepa_video = _normalized_feature_tensor(features.vjepa_video, device=feature_device)
 
     option_mask = torch.from_numpy(features.option_mask).bool().to(device)
     targets = torch.from_numpy(features.targets).float().to(device)
@@ -3131,20 +3145,27 @@ def _fit_shared_categories(
             shuffled = indices[torch.randperm(indices.numel(), device=device)]
             for start in range(0, shuffled.numel(), batch_size):
                 batch = shuffled[start : start + batch_size]
+                feature_batch = batch.cpu() if feature_device == "cpu" else batch
                 training_modality_mask = _modality_dropout(
                     modality_mask[batch],
                     probability=hyperparameters.get(
                         "modality_dropout", MODALITY_DROPOUT_PROBABILITY
                     ),
                 )
-                batch_vjepa = vjepa_video[batch] if vjepa_video is not None else None
-                batch_skeleton = (
-                    skeleton_video[batch] if skeleton_video is not None else None
+                batch_vjepa = (
+                    vjepa_video[feature_batch].to(device) if vjepa_video is not None else None
                 )
+                batch_skeleton = (
+                    skeleton_video[feature_batch].to(device)
+                    if skeleton_video is not None
+                    else None
+                )
+                batch_video = video[feature_batch].to(device)
+                batch_text = text[feature_batch].to(device)
                 if category == "multi":
                     option_logits, cardinality_logits = model.forward_multi(
-                        video[batch],
-                        text[batch],
+                        batch_video,
+                        batch_text,
                         training_modality_mask,
                         vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                     )
@@ -3157,8 +3178,8 @@ def _fit_shared_categories(
                     )
                     if rdrop_weight is not None:
                         second_options, second_cardinality = model.forward_multi(
-                            video[batch],
-                            text[batch],
+                            batch_video,
+                            batch_text,
                             training_modality_mask,
                             vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                         )
@@ -3173,8 +3194,8 @@ def _fit_shared_categories(
                         _sequence_target_indices(features.answers[batch.cpu().numpy()])
                     ).long().to(device)
                     window_scores, diagnostics = model.forward_sequence(
-                        video[batch],
-                        text[batch],
+                        batch_video,
+                        batch_text,
                         training_modality_mask,
                         vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                         return_diagnostics=True,
@@ -3212,8 +3233,8 @@ def _fit_shared_categories(
                 else:
                     if category == "emotion" and change_scorer is not None:
                         _, emotion_query, _ = model._encode(
-                            video[batch],
-                            text[batch],
+                            batch_video,
+                            batch_text,
                             training_modality_mask,
                             vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                             category="emotion",
@@ -3222,8 +3243,8 @@ def _fit_shared_categories(
                     else:
                         logits = model.forward_classification(
                             category,
-                            video[batch],
-                            text[batch],
+                            batch_video,
+                            batch_text,
                             training_modality_mask,
                             vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                         )
@@ -3251,8 +3272,8 @@ def _fit_shared_categories(
                     if category == "emotion" and rdrop_weight is not None:
                         second_logits = model.forward_classification(
                             category,
-                            video[batch],
-                            text[batch],
+                            batch_video,
+                            batch_text,
                             training_modality_mask,
                             vjepa_video=batch_vjepa, skeleton_video=batch_skeleton,
                         )
