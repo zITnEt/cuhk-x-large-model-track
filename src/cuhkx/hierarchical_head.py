@@ -178,7 +178,7 @@ class SharedCategoryMISTHead(nn.Module):
             )
         if (input_dimension, modalities, sensor_modalities) != (512, 6, 2):
             raise ValueError("Hierarchical head requires four visual streams, IMU and skeleton")
-        if imu_encoder != IMU_ENCODER:
+        if imu_encoder not in (IMU_ENCODER, "original_limu_bert_uci_magnetic_v1"):
             raise ValueError("Rebuild IMU features with the twelve-field v2 cache")
         if temporal_encoder_layers != 0 or visual_fusion_mode != "hierarchical_native":
             raise ValueError("Hierarchical head uses native timelines and no sensor Transformers")
@@ -226,7 +226,9 @@ class SharedCategoryMISTHead(nn.Module):
                 for width in [512] * 4 + [vjepa_dimension] * 4
             ]
         )
-        self.limu_projection = LimuSensorProjection(hidden_dimension, dropout)
+        self.limu_projection = (
+            LimuSensorProjection(hidden_dimension, dropout) if imu_encoder == IMU_ENCODER else None
+        )
         self.skeleton_projection = nn.Sequential(
             nn.LayerNorm(512),
             nn.Linear(512, hidden_dimension, bias=False),
@@ -277,7 +279,11 @@ class SharedCategoryMISTHead(nn.Module):
             ((s.abs().sum(-1) > 0) & modality_mask[:, i % 4, None]).to(video.dtype)
             for i, s in enumerate(sources)
         ]
-        imu, relevance, _ = self.limu_projection(video[:, 4], initial)
+        if self.limu_projection is not None:
+            imu, relevance, _ = self.limu_projection(video[:, 4], initial)
+        else:
+            imu = torch.zeros((video.shape[0], video.shape[2], self.config["hidden_dimension"]), dtype=video.dtype, device=video.device)
+            relevance = torch.zeros((video.shape[0], video.shape[2]), dtype=video.dtype, device=video.device)
         streams.extend([imu, self.skeleton_projection(video[:, 5])])
         weights.extend(
             [
