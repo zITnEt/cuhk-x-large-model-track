@@ -131,6 +131,19 @@ def test_timestamps_keep_invalid_edges_gaps_and_local_contexts(tmp_path):
         read_recording(tmp_path)
 
 
+def test_color_frame_indices_use_documented_30fps_timing(tmp_path):
+    directory = tmp_path / "Skeleton/predictions"
+    directory.mkdir(parents=True)
+    payload = json.dumps([{"keypoints": pose().tolist()}])
+    for frame in (19, 20, 49):
+        (directory / f"Color_{frame:08d}.json").write_text(payload)
+    times, poses, duration, stats = read_recording(tmp_path)
+    np.testing.assert_allclose(times, [1 / 60, 3 / 60, 61 / 60])
+    assert duration == pytest.approx(31 / 30)
+    assert poses.shape == (3, 17, 3)
+    assert stats["timing_source"] == "color_frame_index_30fps"
+
+
 def test_temporal_mask_blocks_invalid_values_and_handles_empty_sequences():
     torch.manual_seed(7)
     encoder = TemporalWindowEncoder(16, 4, layers=1, dropout=0).eval()

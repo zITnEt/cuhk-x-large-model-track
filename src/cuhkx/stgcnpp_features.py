@@ -27,6 +27,8 @@ from .stgcnpp import (
 )
 
 STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.\d+)_\d+\.json$")
+FRAME_INDEX = re.compile(r"Color_(\d+)\.json$", re.IGNORECASE)
+COLOR_FPS = 30.0
 # Zero-based NTU joint -> H36M joint. Hands/tips/thumbs copy wrists; feet copy ankles.
 H36M_TO_NTU = (
     0,
@@ -120,23 +122,50 @@ def read_recording(unit: Path, *, max_gap_seconds=0.5):
     if not files:
         return np.empty(0), np.empty((0, 17, 3), dtype=np.float32), 0.0, {}
     stamped = []
+    indexed = []
     for path in files:
         match = STAMP.search(path.name)
-        if match is None:
-            raise ValueError(f"Missing skeleton timestamp in {path.name}; refusing index timing")
-        stamped.append((datetime.strptime(match[1], "%Y-%m-%d_%H-%M-%S.%f"), path))
-    stamped.sort(key=lambda item: item[0])
-    origin = stamped[0][0]
-    all_times = np.asarray([(stamp - origin).total_seconds() for stamp, _ in stamped])
+        if match is not None:
+            stamped.append((datetime.strptime(match[1], "%Y-%m-%d_%H-%M-%S.%f"), path))
+            continue
+        frame = FRAME_INDEX.fullmatch(path.name)
+        if frame is None:
+            raise ValueError(f"Unsupported skeleton timestamp/index filename {path.name}")
+        indexed.append((int(frame[1]), path))
+    if stamped and indexed:
+        raise ValueError("A recording cannot mix timestamped and indexed skeleton filenames")
+    if stamped:
+        stamped.sort(key=lambda item: item[0])
+        origin = stamped[0][0]
+        all_times = np.asarray([(stamp - origin).total_seconds() for stamp, _ in stamped])
+        timed_paths = stamped
+        timing_source = "filename_timestamp"
+    else:
+        indexed.sort(key=lambda item: item[0])
+        origin = indexed[0][0]
+        all_times = np.asarray([(frame - origin) / COLOR_FPS for frame, _ in indexed])
+        timed_paths = indexed
+        timing_source = "color_frame_index_30fps"
     if len(all_times) > 1 and np.any(np.diff(all_times) <= 0):
         raise ValueError("Skeleton timestamps must be unique and increasing")
-    step = float(np.median(np.diff(all_times))) if len(all_times) > 1 else 0.1
+    step = (
+        1.0 / COLOR_FPS
+        if timing_source == "color_frame_index_30fps"
+        else float(np.median(np.diff(all_times)))
+        if len(all_times) > 1
+        else 0.1
+    )
     # Frame support extends half a sampling interval either side; use bin centers.
     duration = float(all_times[-1] + step)
     times, poses = [], []
     previous = None
-    stats = {"files": len(files), "invalid_frames": 0, "multiple_people_frames": 0}
-    for second, (_, path) in zip(all_times, stamped, strict=True):
+    stats = {
+        "files": len(files),
+        "invalid_frames": 0,
+        "multiple_people_frames": 0,
+        "timing_source": timing_source,
+    }
+    for second, (_, path) in zip(all_times, timed_paths, strict=True):
         candidates = []
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
