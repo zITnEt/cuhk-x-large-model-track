@@ -1,0 +1,17 @@
+{
+  "id": "zafarnematov/cuhkx-joint-cardinality-marginal03-5fold",
+  "title": "CUHK-X Joint Cardinality Marginal03 5Fold",
+  "code_file": "marginal-cardinality-5fold.ipynb",
+  "language": "python",
+  "kernel_type": "notebook",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_internet": "false",
+  "machine_shape": "NvidiaTeslaT4",
+  "dataset_sources": [
+    "zafarnematov/cuhkx-joint-cardinality-marginal03-assets"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}
