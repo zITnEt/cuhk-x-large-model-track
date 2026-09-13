@@ -1,4 +1,4 @@
-"""Fixed Trial-36, five subject folds, 200 epochs, marginal-cardinality lambda 0.3."""
+"""Fixed Trial-36, five subject folds, 150 epochs, marginal-cardinality lambda 0.3."""
 
 # ruff: noqa: E402 -- use this worktree with the shared virtualenv
 from __future__ import annotations
@@ -28,7 +28,7 @@ from cuhkx.limu_search import atomic_checkpoint, atomic_json, sha256_file
 
 PARENT_COMMIT = "0820c5d"
 WEIGHT = 0.3
-EPOCHS = 200
+EPOCHS = 150
 FOLDS = 5
 
 
@@ -139,8 +139,8 @@ def prepare(args):
     return features, masks, config
 
 
-def train(args, features, masks, config):
-    if git("status", "--porcelain"):
+def train(args, features, masks, config, *, require_clean_git=True):
+    if require_clean_git and git("status", "--porcelain"):
         raise RuntimeError("Commit changes in this worktree before training")
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required")
@@ -216,7 +216,7 @@ def train(args, features, masks, config):
         atomic_checkpoint(root / "best_model.pt", checkpoint)
         final = torch.load(resume_path, map_location="cpu", weights_only=True)
         final_heads = {"shared": {**heads["shared"], "state_dict": final["model_state"]}}
-        atomic_checkpoint(root / "final_200e.pt", {**checkpoint, "heads": final_heads})
+        atomic_checkpoint(root / f"final_{EPOCHS}e.pt", {**checkpoint, "heads": final_heads})
         stage._write_prediction_diagnostics(
             features, (mask,), [heads], config["hyperparameters"], root / "best_model.pt",
         )

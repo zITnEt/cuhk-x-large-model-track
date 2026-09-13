@@ -21,10 +21,12 @@ shared LR 4.338211637490459e-05, Multi LR 0.00044393371515076145,
 Sequence LR 0.00020098518404286253, weight decay 0.0003919457055017924,
 dropout 0.05879083892766053, modality dropout 0.13212106936207524,
 Sequence CTC plus pairwise weight 0.1. All other parent hyperparameters remain.
+The fixed duration is 150 epochs, matching the `single-delta-option-scorers`
+Trial-36 refit protocol. There is no hyperparameter search.
 
 Five subject-disjoint folds use the existing splitter with seed 42. Every one
 of the 4,087 questions is validation exactly once; subjects and recordings never
-cross a fold boundary. Each fold trains a fresh model for 200 epochs, batch 16,
+cross a fold boundary. Each fold trains a fresh model for 150 epochs, batch 16,
 seeds 42 through 46, AdamW with constant learning rates, float32 and norm clipping
 at 1.0. There is no hyperparameter search. Both the best validation checkpoint
 and final epoch are saved, with resumable optimizer and RNG state every epoch.
@@ -54,6 +56,6 @@ No encoder extraction or modification of old run outputs is required.
 A process lock prevents duplicate workers. The runner requires committed source,
 records source/input hashes and rejects changed resume provenance. It runs folds
 sequentially on the local GPU. `progress.json` reports the active fold/epoch;
-each fold writes `history.jsonl`, `resume.pt`, `best_model.pt`, `final_200e.pt`,
+each fold writes `history.jsonl`, `resume.pt`, `best_model.pt`, `final_150e.pt`,
 prediction diagnostics and `result.json`. The complete run writes
 `oof_predictions.jsonl` and aggregate metrics in the top-level `result.json`.
