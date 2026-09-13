@@ -14,19 +14,21 @@ KERNEL = "zafarnematov/cuhk-x-joint-cardinality-marginal03-5fold"
 SOURCE = """from pathlib import Path
 import subprocess, sys, shutil
 
-ASSETS = Path('/kaggle/input/cuhkx-joint-cardinality-marginal03-assets')
 WORK = Path('/kaggle/working/cuhkx-joint-cardinality-marginal03')
-ARCHIVE = ASSETS / 'cuhkx_project'
-FEATURES = ASSETS / 'stage2_train_hierarchical_aux12_v2.npz'
 OUTPUT = Path('/kaggle/working/joint_cardinality_marginal03_cv_5fold_150e')
 
-import subprocess
+import os, subprocess
 print("DUMPING KAGGLE INPUT DIRECTORY:")
 print(subprocess.check_output(["find", "/kaggle/input"], text=True))
 print("DUMP COMPLETE")
 
-assert FEATURES.is_file(), f'Missing features: {FEATURES}'
-assert ARCHIVE.is_dir(), f'Missing private Kaggle code asset directory: {ARCHIVE}'
+features_matches = list(Path('/kaggle/input').rglob('stage2_train_hierarchical_aux12_v2.npz'))
+assert features_matches, "Could not find stage2_train_hierarchical_aux12_v2.npz in /kaggle/input"
+FEATURES = features_matches[0]
+
+archive_matches = list(Path('/kaggle/input').rglob('cuhkx_project/pyproject.toml'))
+assert archive_matches, "Could not find cuhkx_project inside /kaggle/input"
+ARCHIVE = archive_matches[0].parent
 
 WORK.mkdir(parents=True, exist_ok=True)
 shutil.copytree(ARCHIVE, WORK, dirs_exist_ok=True)
