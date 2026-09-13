@@ -17,8 +17,13 @@ import subprocess, sys, shutil
 ASSETS = Path('/kaggle/input/cuhkx-joint-cardinality-marginal03-assets')
 WORK = Path('/kaggle/working/cuhkx-joint-cardinality-marginal03')
 ARCHIVE = ASSETS / 'cuhkx_project'
-FEATURES = ASSETS / 'stage2_train_64w_imu_skeleton.npz'
+FEATURES = ASSETS / 'stage2_train_hierarchical_aux12_v2.npz'
 OUTPUT = Path('/kaggle/working/joint_cardinality_marginal03_cv_5fold_150e')
+
+import os
+print("DUMPING KAGGLE INPUT DIRECTORY:")
+os.system("find /kaggle/input")
+print("DUMP COMPLETE")
 
 assert FEATURES.is_file(), f'Missing features: {FEATURES}'
 assert ARCHIVE.is_dir(), f'Missing private Kaggle code asset directory: {ARCHIVE}'
