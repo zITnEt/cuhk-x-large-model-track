@@ -1563,8 +1563,10 @@ def extract_features(
             (len(MULTI_COMBINATIONS), encoded.shape[1]),
             dtype=np.float32,
         )
-        # Retain this legacy field so existing feature files remain schema-compatible.
-        # The set head consumes the four individual option embeddings above.
+        if str(row["category"]).strip().casefold() == "multi":
+            labels, multi_padded = backend.encode_multi_combinations(row)
+            if tuple(labels) != MULTI_COMBINATION_LABELS:
+                raise ValueError("Multi query order must match the canonical 15 sets")
         multi_text_rows.append(multi_padded)
 
         sequence_padded = np.zeros(
@@ -1599,6 +1601,7 @@ def extract_features(
         modality_mask=stacked_modality_masks,
         text=np.stack(text_rows).astype(np.float16),
         multi_text=np.stack(multi_text_rows).astype(np.float16),
+        multi_query_format=np.asarray("combination_question_first_v1"),
         sequence_text=np.stack(sequence_text_rows).astype(np.float16),
         option_mask=np.stack(option_masks),
         targets=np.stack(targets).astype(np.float32),
@@ -2719,28 +2722,28 @@ def _shared_validation_report(
             category_modalities = modality_mask[indices]
             category_vjepa = vjepa_video[indices] if vjepa_video is not None else None
             if category == "multi":
+                category_multi_text = _normalized_feature_tensor(
+                    features.multi_text[selected_np], device=video.device,
+                )
                 if category_vjepa is not None:
-                    option_logits, cardinality_logits = _batched_forward(
-                        lambda v, t, m, vj: model.forward_multi(
-                            v, t, m, vjepa_video=vj
+                    set_scores, option_logits, cardinality_logits, _ = _batched_forward(
+                        lambda v, t, m, vj, mt: model.forward_multi_distribution(
+                            v, t, m, vjepa_video=vj, multi_text=mt,
                         ),
                         batch_size,
                         category_video,
                         category_text,
                         category_modalities,
                         category_vjepa,
+                        category_multi_text,
                     )
                 else:
-                    option_logits, cardinality_logits = _batched_forward(
-                        model.forward_multi, batch_size,
-                        category_video, category_text, category_modalities
+                    set_scores, option_logits, cardinality_logits, _ = _batched_forward(
+                        lambda v, t, m, mt: model.forward_multi_distribution(v, t, m, multi_text=mt),
+                        batch_size, category_video, category_text, category_modalities, category_multi_text,
                     )
                 expected_np = _multi_target_indices(features.answers[selected_np])
                 expected = torch.from_numpy(expected_np).long().to(video.device)
-                option_t, count_t = temperature_pair(model.multi_calibration)
-                set_scores = _multi_set_log_probabilities(
-                    option_logits / option_t, cardinality_logits / count_t
-                )
                 exact = float((set_scores.argmax(dim=1) == expected).float().mean().item())
                 multi_metrics = set_metrics(set_scores.argmax(1).cpu().numpy(), expected_np)
                 cardinality_accuracy = multi_metrics["cardinality_accuracy"]
@@ -2749,7 +2752,7 @@ def _shared_validation_report(
                     "validation_rows": int(selected_np.sum()),
                     "validation_exact_accuracy": exact,
                     "validation_cardinality_accuracy": cardinality_accuracy,
-                    "decoder": "shared_query_decoder_joint_15_set",
+                    "decoder": model.config.get("multi_probability_fusion", "none"),
                     "loss": "normalized_set_negative_log_likelihood",
                     "classes": len(MULTI_COMBINATIONS),
                     "cardinalities": 4,
@@ -3005,6 +3008,11 @@ def _fit_shared_categories(
         dropout=hyperparameters.get("dropout", MIST_DROPOUT),
         emotion_memory_adapter=hyperparameters.get("emotion_memory_adapter", "temporal"),
     ).to(device)
+    multi_text = _normalized_feature_tensor(features.multi_text, device=device)
+    selected_multi = features.multi_text[features.categories == "multi"]
+    if (not np.isfinite(selected_multi).all()
+            or np.any(np.linalg.norm(selected_multi, axis=-1) == 0)):
+        raise ValueError("Rebuild Multi Combination text features before training this branch")
     if initial_state_dict is not None:
         model.load_state_dict(initial_state_dict, strict=True)
 
@@ -3126,29 +3134,31 @@ def _fit_shared_categories(
                 )
                 batch_vjepa = vjepa_video[batch] if vjepa_video is not None else None
                 if category == "multi":
-                    option_logits, cardinality_logits = model.forward_multi(
+                    set_log_probs, _, _, _ = model.forward_multi_distribution(
                         video[batch],
                         text[batch],
                         training_modality_mask,
                         vjepa_video=batch_vjepa,
+                        multi_text=multi_text[batch],
                     )
                     expected = torch.from_numpy(
                         _multi_target_indices(features.answers[batch.cpu().numpy()])
                     ).long().to(device)
                     loss = torch.nn.functional.nll_loss(
-                        _multi_set_log_probabilities(option_logits, cardinality_logits),
+                        set_log_probs,
                         expected,
                     )
                     if rdrop_weight is not None:
-                        second_options, second_cardinality = model.forward_multi(
+                        second_log_probs, _, _, _ = model.forward_multi_distribution(
                             video[batch],
                             text[batch],
                             training_modality_mask,
                             vjepa_video=batch_vjepa,
+                            multi_text=multi_text[batch],
                         )
                         loss = rdrop_loss(
-                            _multi_set_log_probabilities(option_logits, cardinality_logits),
-                            _multi_set_log_probabilities(second_options, second_cardinality),
+                            set_log_probs,
+                            second_log_probs,
                             expected,
                             weight=rdrop_weight,
                         )
@@ -3525,6 +3535,8 @@ def _calibrate_shared_multi(
     """Fit once after checkpoint selection; validation labels never enter the fit."""
     device = "cuda" if torch.cuda.is_available() else "cpu"
     model = _load_saved_shared_head(saved).to(device)
+    if model.config.get("multi_probability_fusion", "none") != "none":
+        raise ValueError("Two-temperature calibration is not supported for the fixed Multi mixture")
 
     def logits(selected_features: FeatureSet, selected: np.ndarray) -> tuple:
         rows = _select_feature_rows(selected_features, selected)
@@ -3639,7 +3651,15 @@ def _write_prediction_diagnostics(
                         continue
                     indices = torch.from_numpy(indices_np).long().to(device)
                     with torch.inference_mode():
-                        def predict(method):
+                        def predict(method, multi_text=None):
+                            if multi_text is not None:
+                                return _batched_forward(
+                                    lambda v, t, m, j, mt: method(
+                                        v, t, m, vjepa_video=j, multi_text=mt,
+                                    ),
+                                    16, video[indices], text[indices], modality_mask[indices],
+                                    vjepa_video[indices], multi_text,
+                                )
                             return _batched_forward(
                                 lambda v, t, m, j: method(v, t, m, vjepa_video=j),
                                 16, video[indices], text[indices], modality_mask[indices],
@@ -3647,18 +3667,20 @@ def _write_prediction_diagnostics(
                             )
 
                         if category == "multi":
-                            option_logits, cardinality_logits = predict(model.forward_multi)
-                            option_t, count_t = temperature_pair(model.multi_calibration)
-                            set_log_probabilities = _multi_set_log_probabilities(
-                                option_logits / option_t, cardinality_logits / count_t
+                            set_log_probabilities, option_logits, cardinality_logits, combination_logits = predict(
+                                model.forward_multi_distribution,
+                                _normalized_feature_tensor(features.multi_text[indices_np], device=device),
                             )
+                            option_t, count_t = temperature_pair(model.multi_calibration)
                             outputs = {
                                 "option_logits": option_logits.cpu().numpy(),
                                 "option_probabilities": option_logits.sigmoid().cpu().numpy(),
                                 "cardinality_logits": cardinality_logits.cpu().numpy(),
-                                "set_scores": _multi_set_scores(
-                                    option_logits / option_t, cardinality_logits / count_t
-                                ).cpu().numpy(),
+                                "set_scores": set_log_probabilities.cpu().numpy(),
+                                "combination_set_probabilities": combination_logits.softmax(-1).cpu().numpy(),
+                                "previous_multi_set_probabilities": _multi_set_log_probabilities(
+                                    option_logits / option_t, cardinality_logits / count_t,
+                                ).exp().cpu().numpy(),
                                 "cardinality_probabilities": torch.softmax(
                                     cardinality_logits / count_t, dim=1
                                 ).cpu().numpy(),
@@ -3743,6 +3765,9 @@ def _write_prediction_diagnostics(
                                 "set_scores": outputs["set_scores"][local].tolist(),
                                 "set_labels": list(MULTI_COMBINATION_LABELS),
                                 "set_probabilities": probabilities.tolist(),
+                                "combination_set_probabilities": outputs["combination_set_probabilities"][local].tolist(),
+                                "previous_multi_set_probabilities": outputs["previous_multi_set_probabilities"][local].tolist(),
+                                "multi_probability_fusion": model.config.get("multi_probability_fusion", "none"),
                             })
                         elif category == "sequence":
                             probabilities = outputs["permutation_probabilities"][local]
@@ -4106,6 +4131,7 @@ def _load_saved_shared_head(saved: dict[str, Any]) -> SharedCategoryMISTHead:
     # Parent checkpoints predate category-conditioned retrieval and adapters.
     architecture.setdefault("decoder_adaptation", "none")
     architecture.setdefault("emotion_memory_adapter", "none")
+    architecture.setdefault("multi_probability_fusion", "none")
     model = SharedCategoryMISTHead(**architecture)
     model.load_state_dict(saved["state_dict"], strict=True)
     temperature_pair(saved.get("multi_calibration"))
@@ -4145,6 +4171,8 @@ def _apply_saved_shared_multi(
     *,
     vjepa_video: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
+    if model.config.get("multi_probability_fusion", "none") != "none":
+        raise ValueError("Use _apply_saved_shared_multi_distribution with the 15 Combination queries")
     with torch.inference_mode():
         option_logits, cardinality_logits = model.forward_multi(
             torch.from_numpy(video[None]).float(),
@@ -4158,6 +4186,22 @@ def _apply_saved_shared_multi(
         )
     option_t, count_t = temperature_pair(model.multi_calibration)
     return option_logits[0].cpu().numpy() / option_t, cardinality_logits[0].cpu().numpy() / count_t
+
+
+def _apply_saved_shared_multi_distribution(
+    video, text, modality_mask, model, *, multi_text=None, vjepa_video=None,
+):
+    """Final set log probabilities for one row, including the saved fusion mode."""
+    device = next(model.parameters()).device
+    def tensor(value):
+        return torch.as_tensor(value[None], dtype=torch.float32, device=device) if value is not None else None
+    with torch.inference_mode():
+        log_p, _, _, _ = model.forward_multi_distribution(
+            tensor(video), tensor(text),
+            torch.as_tensor(modality_mask[None], dtype=torch.bool, device=device),
+            multi_text=tensor(multi_text), vjepa_video=tensor(vjepa_video),
+        )
+    return log_p[0].cpu().numpy()
 
 
 def _apply_saved_shared_sequence(
@@ -4295,16 +4339,14 @@ def build_predictions(
             if saved is not None:
                 fold_set_scores = []
                 for fold, fold_saved in enumerate(saved_heads):
-                    option_logits, cardinality_logits = _apply_saved_shared_multi(
+                    fold_set_scores.append(_apply_saved_shared_multi_distribution(
                         video_windows,
                         text,
                         modality_mask,
                         shared_models[fold],
+                        multi_text=normalize_features(features.multi_text[index]),
                         vjepa_video=vjepa_windows,
-                    )
-                    fold_set_scores.append(
-                        _numpy_multi_set_log_probabilities(option_logits, cardinality_logits)
-                    )
+                    ))
                 predictions[str(qa_id)] = _decode_multi_combination(
                     _mean_score_probabilities(fold_set_scores)
                 )

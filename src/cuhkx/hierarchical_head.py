@@ -179,6 +179,7 @@ class SharedCategoryMISTHead(nn.Module):
         single_choice_scorer=DELTA_SINGLE_ANSWER_SCORER,
         decoder_adaptation="category_film_adapter_v1",
         emotion_memory_adapter="temporal",
+        multi_probability_fusion="combination_03_multi_07_v1",
     ):
         super().__init__()
         if single_choice_scorer not in (SINGLE_ANSWER_SCORER, DELTA_SINGLE_ANSWER_SCORER):
@@ -205,6 +206,8 @@ class SharedCategoryMISTHead(nn.Module):
             raise ValueError("Category residual adapters require a second decoder block")
         if emotion_memory_adapter not in ("none", "temporal", "framewise"):
             raise ValueError("Unsupported emotion memory adapter")
+        if multi_probability_fusion not in ("none", "combination_03_multi_07_v1"):
+            raise ValueError("Unsupported Multi probability fusion")
         self.config = dict(
             input_dimension=input_dimension,
             modalities=modalities,
@@ -224,6 +227,7 @@ class SharedCategoryMISTHead(nn.Module):
             single_choice_scorer=single_choice_scorer,
             decoder_adaptation=decoder_adaptation,
             emotion_memory_adapter=emotion_memory_adapter,
+            multi_probability_fusion=multi_probability_fusion,
         )
         if multi_formulation != "joint_15_set_v1":
             raise ValueError("This branch requires joint_15_set_v1 Multi prediction")
@@ -418,6 +422,9 @@ class SharedCategoryMISTHead(nn.Module):
         return logits
 
     def forward_multi(self, video, text, modality_mask, *, vjepa_video=None):
+        """The original four-query membership/cardinality path."""
+        if text.ndim != 3 or text.shape[1:] != (4, 512):
+            raise ValueError("Multi membership prediction requires four option queries")
         _, query, _ = self._encode(
             video, text, modality_mask, vjepa_video=vjepa_video, category="multi"
         )
@@ -425,6 +432,34 @@ class SharedCategoryMISTHead(nn.Module):
         option = self.multi_option_scorer(query).squeeze(-1)
         count = self.multi_cardinality_rho(cardinality_features(query, option))
         return option, count
+
+    def forward_multi_distribution(
+        self, video, text, modality_mask, *, multi_text=None, vjepa_video=None,
+    ):
+        """Return fused log P(set), old option/count logits, and Combination logits.
+
+        Both distributions use MULTI_COMBINATIONS order. Training and inference
+        use the same arithmetic probability mixture, evaluated stably in log space.
+        """
+        from .stage2_head import _multi_set_log_probabilities
+        from .multi_calibration import temperature_pair
+
+        option, count = self.forward_multi(video, text, modality_mask, vjepa_video=vjepa_video)
+        option_t, count_t = temperature_pair(self.multi_calibration)
+        old_log_p = _multi_set_log_probabilities(option / option_t, count / count_t)
+        if self.config["multi_probability_fusion"] == "none":
+            return old_log_p, option, count, torch.zeros_like(old_log_p)
+        if multi_text is None or multi_text.shape != (text.shape[0], 15, 512):
+            raise ValueError("Multi fusion requires 15 encoded Combination queries [B,15,512]")
+        if not torch.isfinite(multi_text).all() or (multi_text.norm(dim=-1) == 0).any():
+            raise ValueError("Multi Combination queries are missing/invalid; rebuild the text cache")
+        combination = self.forward_classification(
+            "combination", video, multi_text, modality_mask, vjepa_video=vjepa_video,
+        )
+        fused = torch.logaddexp(
+            combination.log_softmax(-1) + math.log(0.3), old_log_p + math.log(0.7),
+        )
+        return fused, option, count, combination
 
     def forward_sequence(
         self, video, text, modality_mask, *, vjepa_video=None, return_diagnostics=False

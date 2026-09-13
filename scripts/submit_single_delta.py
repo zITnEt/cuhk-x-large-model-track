@@ -90,9 +90,11 @@ def main():
                 vj = head._normalized_feature_tensor(features.vjepa_video[ix], device="cuda")
                 mask = torch.as_tensor(features.modality_mask[ix], device="cuda").bool()
                 if c == "multi":
-                    opt, count = model.forward_multi(video,text,mask,vjepa_video=vj)
+                    mt = head._normalized_feature_tensor(features.multi_text[ix], device="cuda")
+                    scores, opt, count, _ = model.forward_multi_distribution(
+                        video, text, mask, vjepa_video=vj, multi_text=mt,
+                    )
                     ot,ct = temperature_pair(model.multi_calibration)
-                    scores = head._multi_set_log_probabilities(opt/ot,count/ct)
                     batch = [{"parent_calibrated_opt": (opt[j]/ot).cpu().numpy(),
                               "parent_card_logits": (count[j]/ct).cpu().numpy(),
                               "parent_set_scores": scores[j].cpu().numpy()} for j in range(len(ix))]

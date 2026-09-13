@@ -158,7 +158,7 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
         text=text.repeat(6, 1, 1).numpy(),
         modality_mask=mask.repeat(6, 1).numpy(),
         vjepa_video=vj.repeat(6, 1, 1, 1).numpy(),
-        multi_text=np.zeros((n, 15, 512)),
+        multi_text=np.random.default_rng(7).normal(size=(n, 15, 512)).astype(np.float32),
         sequence_text=np.zeros((n, 24, 512)),
         option_mask=np.ones((n, 4), bool),
         targets=np.tile([1, 0, 0, 0], (n, 1)),
@@ -210,6 +210,11 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
     assert multi["true_cardinality"] == len(multi["correct_answer"])
     assert len(multi["cardinality_logits"]) == len(multi["option_logits"]) == 4
     assert len(multi["set_scores"]) == len(multi["set_probabilities"]) == 15
+    np.testing.assert_allclose(
+        multi["set_probabilities"],
+        .3 * np.array(multi["combination_set_probabilities"])
+        + .7 * np.array(multi["previous_multi_set_probabilities"]), rtol=1e-6,
+    )
     np.testing.assert_allclose(multi["option_probabilities"],
                                torch.tensor(multi["option_logits"]).sigmoid().numpy(), rtol=1e-6)
     sequence = next(r for r in records if r["category"] == "sequence")

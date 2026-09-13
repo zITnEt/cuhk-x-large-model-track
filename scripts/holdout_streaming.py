@@ -165,7 +165,7 @@ def install_streaming(root, manifest):
 
     stage.FeatureSet.load = classmethod(load)
     stage._normalized_feature_tensor = normalize
-    for name in ("forward_classification", "forward_multi", "forward_sequence"):
+    for name in ("forward_classification", "forward_multi", "forward_multi_distribution", "forward_sequence"):
         method = getattr(stage.SharedCategoryMISTHead, name)
         setattr(stage.SharedCategoryMISTHead, name, materialized_call(method))
     (root / "execution_adapter.json").write_text(

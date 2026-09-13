@@ -748,16 +748,16 @@ class Stage2Backend:
 
     def encode_multi_combinations(self, row: Any) -> tuple[tuple[str, ...], np.ndarray]:
         labels, candidates = multi_combination_candidates(row)
-        features = [
-            self.encode_prompts(
-                option_prompts(
+        features = self.encode_prompt_groups(
+            [
+                single_choice_option_prompts(
                     "combination",
                     candidate,
                     question=row.get("question", ""),
-                )
-            )
-            for candidate in candidates
-        ]
+                ) for candidate in candidates
+            ],
+            normalize_each=True,
+        )
         return labels, np.stack(features)
 
     def encode_sequence_permutations(self, row: Any) -> tuple[tuple[str, ...], np.ndarray]:
