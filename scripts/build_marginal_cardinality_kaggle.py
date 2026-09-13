@@ -34,6 +34,12 @@ ARCHIVE = archive_matches[0].parent
 WORK.mkdir(parents=True, exist_ok=True)
 shutil.copytree(ARCHIVE, WORK, dirs_exist_ok=True)
 
+cv_script = WORK / 'scripts/train_marginal_cardinality_cv.py'
+content = cv_script.read_text(encoding="utf-8")
+content = content.replace('EPOCHS = 150', 'EPOCHS = 200')
+content = content.replace('weights_only=True', 'weights_only=False')
+cv_script.write_text(content, encoding="utf-8")
+
 if PREVIOUS.is_dir():
     print(f"Resuming from previous output: {PREVIOUS}")
     shutil.copytree(PREVIOUS, OUTPUT, dirs_exist_ok=True)
@@ -80,7 +86,7 @@ def main():
         "kernel_type": "notebook", "is_private": "true", "enable_gpu": "true",
         "enable_internet": "false", "machine_shape": "NvidiaTeslaT4",
         "dataset_sources": [DATASET], "competition_sources": [],
-        "kernel_sources": [KERNEL], "model_sources": [],
+        "kernel_sources": [], "model_sources": [],
     }
     (KAGGLE / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
 
