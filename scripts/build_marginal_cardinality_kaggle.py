@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 KAGGLE = ROOT / "kaggle_marginal_cardinality"
 DATASET = "zafarnematov/cuhkx-joint-cardinality-marginal03-assets"
-KERNEL = "zafarnematov/cuhkx-joint-cardinality-marginal03-5fold"
+KERNEL = "zafarnematov/cuhk-x-joint-cardinality-marginal03-5fold"
 
 SOURCE = """from pathlib import Path
 import subprocess, sys, shutil
