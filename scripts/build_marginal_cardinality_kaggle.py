@@ -20,9 +20,9 @@ ARCHIVE = ASSETS / 'cuhkx_project'
 FEATURES = ASSETS / 'stage2_train_hierarchical_aux12_v2.npz'
 OUTPUT = Path('/kaggle/working/joint_cardinality_marginal03_cv_5fold_150e')
 
-import os
+import subprocess
 print("DUMPING KAGGLE INPUT DIRECTORY:")
-os.system("find /kaggle/input")
+print(subprocess.check_output(["find", "/kaggle/input"], text=True))
 print("DUMP COMPLETE")
 
 assert FEATURES.is_file(), f'Missing features: {FEATURES}'
