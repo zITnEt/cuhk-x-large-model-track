@@ -16,6 +16,7 @@ import subprocess, sys, shutil
 
 WORK = Path('/kaggle/working/cuhkx-joint-cardinality-marginal03')
 OUTPUT = Path('/kaggle/working/joint_cardinality_marginal03_cv_5fold_150e')
+PREVIOUS = Path('/kaggle/input/cuhk-x-joint-cardinality-marginal03-5fold/joint_cardinality_marginal03_cv_5fold_150e')
 
 import os, subprocess
 print("DUMPING KAGGLE INPUT DIRECTORY:")
@@ -32,6 +33,10 @@ ARCHIVE = archive_matches[0].parent
 
 WORK.mkdir(parents=True, exist_ok=True)
 shutil.copytree(ARCHIVE, WORK, dirs_exist_ok=True)
+
+if PREVIOUS.is_dir():
+    print(f"Resuming from previous output: {PREVIOUS}")
+    shutil.copytree(PREVIOUS, OUTPUT, dirs_exist_ok=True)
 
 command = [
     sys.executable, '-u', str(WORK / 'scripts/train_marginal_cardinality_kaggle.py'),

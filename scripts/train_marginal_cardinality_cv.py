@@ -169,7 +169,7 @@ def train(args, features, masks, config, *, require_clean_git=True):
         history = root / "history.jsonl"
         state = None
         if resume_path.exists():
-            state = torch.load(resume_path, map_location="cpu", weights_only=True)
+            state = torch.load(resume_path, map_location="cpu")
             if state["provenance"] != config:
                 raise ValueError("Checkpoint provenance mismatch")
             if history.exists():
@@ -214,7 +214,7 @@ def train(args, features, masks, config, *, require_clean_git=True):
             "experiment": config, "fold": fold,
         }
         atomic_checkpoint(root / "best_model.pt", checkpoint)
-        final = torch.load(resume_path, map_location="cpu", weights_only=True)
+        final = torch.load(resume_path, map_location="cpu")
         final_heads = {"shared": {**heads["shared"], "state_dict": final["model_state"]}}
         atomic_checkpoint(root / f"final_{EPOCHS}e.pt", {**checkpoint, "heads": final_heads})
         stage._write_prediction_diagnostics(
