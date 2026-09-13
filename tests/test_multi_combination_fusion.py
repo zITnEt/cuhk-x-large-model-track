@@ -74,8 +74,9 @@ def test_queries_use_combination_prompts_in_canonical_set_order():
     assert texts[4] == "walking, sitting"
     assert texts[-1] == "walking, sitting, jumping, waving"
     class Backend:
-        def encode_prompt_groups(self, groups, normalize_each):
+        def encode_prompt_groups(self, groups, normalize_each, preserve_full_text):
             assert normalize_each
+            assert preserve_full_text
             assert len(groups) == 15
             assert all("complete combination" in group[0] for group in groups)
             assert all("Which actions occur?" in group[0] for group in groups)
@@ -129,6 +130,6 @@ def test_text_cache_upgrade_preserves_other_arrays_and_matches_ids(tmp_path):
         assert after["multi_text"][0].sum() == 15 * 512
         assert after["multi_text"][1].sum() == 0
         assert before["multi_text"].sum() == 0
-        assert after["multi_query_format"].item() == "combination_question_first_v1"
+        assert after["multi_query_format"].item() == "combination_question_first_full_v1"
     with pytest.raises(ValueError, match="never overwritten"):
         module.upgrade(original, questions, output, Backend())

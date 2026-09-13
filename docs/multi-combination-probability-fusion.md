@@ -15,6 +15,10 @@ The three text embeddings are individually normalized, averaged, and normalized
 again to produce one query per set. No averaging of individual option embeddings
 is used to create set queries.
 
+Set-query encoding preserves the full text with dynamic padding. The parent text
+encoder's 40-token default would truncate 5,818 of 36,405 training prompts
+(the longest is 51 tokens). Individual option queries keep their existing encoding.
+
 The four queries run with category `multi` through the original membership and
 cardinality heads, producing the original normalized distribution over 15 sets.
 The 15 queries run with category `combination`, including that category's

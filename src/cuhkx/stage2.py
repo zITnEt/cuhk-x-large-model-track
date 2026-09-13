@@ -671,20 +671,25 @@ class Stage2Backend:
         self._text_cache[key] = ensemble
         return ensemble.copy()
 
-    def _encode_text_batch(self, prompts: Sequence[str]) -> np.ndarray:
+    def _encode_text_batch(self, prompts: Sequence[str], *, preserve_full_text=False) -> np.ndarray:
         """Run equivalent InternVideo2 text-tower inference for a small prompt batch."""
         import torch
 
         if not prompts:
             raise ValueError("At least one text prompt is required")
         with torch.inference_mode():
-            encoded = self.tokenizer(
-                list(prompts),
-                padding="max_length",
-                truncation=True,
-                max_length=self.model.config.max_txt_l,
-                return_tensors="pt",
-            ).to(self.device)
+            if preserve_full_text:
+                encoded = self.tokenizer(
+                    list(prompts), padding=True, truncation=False, return_tensors="pt",
+                ).to(self.device)
+                capacity = self.model.get_text_encoder().config.max_position_embeddings
+                if encoded.input_ids.shape[1] > capacity:
+                    raise ValueError("Full Combination query exceeds text encoder position capacity")
+            else:
+                encoded = self.tokenizer(
+                    list(prompts), padding="max_length", truncation=True,
+                    max_length=self.model.config.max_txt_l, return_tensors="pt",
+                ).to(self.device)
             output = self.model.get_text_encoder()(
                 encoded.input_ids,
                 attention_mask=encoded.attention_mask,
@@ -700,11 +705,15 @@ class Stage2Backend:
         prompt_groups: Sequence[Sequence[str]],
         *,
         normalize_each: bool,
+        preserve_full_text: bool = False,
     ) -> list[np.ndarray]:
         """Encode all candidate prompt groups in one text-tower batch."""
         groups = [tuple(group) for group in prompt_groups]
         flattened = tuple(prompt for group in groups for prompt in group)
-        encoded = self._encode_text_batch(flattened)
+        encoded = (
+            self._encode_text_batch(flattened, preserve_full_text=True)
+            if preserve_full_text else self._encode_text_batch(flattened)
+        )
         outputs: list[np.ndarray] = []
         offset = 0
         for group in groups:
@@ -713,7 +722,8 @@ class Stage2Backend:
                 encoded[offset:end],
                 normalize_each=normalize_each,
             )
-            self._text_cache[(normalize_each, group)] = ensemble
+            if not preserve_full_text:
+                self._text_cache[(normalize_each, group)] = ensemble
             outputs.append(ensemble.copy())
             offset = end
         return outputs
@@ -757,6 +767,7 @@ class Stage2Backend:
                 ) for candidate in candidates
             ],
             normalize_each=True,
+            preserve_full_text=True,
         )
         return labels, np.stack(features)
 

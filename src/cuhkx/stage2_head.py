@@ -1601,7 +1601,7 @@ def extract_features(
         modality_mask=stacked_modality_masks,
         text=np.stack(text_rows).astype(np.float16),
         multi_text=np.stack(multi_text_rows).astype(np.float16),
-        multi_query_format=np.asarray("combination_question_first_v1"),
+        multi_query_format=np.asarray("combination_question_first_full_v1"),
         sequence_text=np.stack(sequence_text_rows).astype(np.float16),
         option_mask=np.stack(option_masks),
         targets=np.stack(targets).astype(np.float32),
