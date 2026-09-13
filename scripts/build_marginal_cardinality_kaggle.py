@@ -15,7 +15,7 @@ SOURCE = """from pathlib import Path
 import subprocess, sys, shutil
 
 WORK = Path('/kaggle/working/cuhkx-joint-cardinality-marginal03')
-OUTPUT = Path('/kaggle/working/joint_cardinality_marginal03_cv_5fold_150e')
+OUTPUT = Path('/kaggle/working/joint_cardinality_marginal03_cv_5fold_200e')
 PREVIOUS = Path('/kaggle/input/cuhk-x-joint-cardinality-marginal03-5fold/joint_cardinality_marginal03_cv_5fold_150e')
 
 import os, subprocess
@@ -58,7 +58,7 @@ def main():
                 "cell_type": "markdown", "metadata": {},
                 "source": [
                     "# Joint marginal cardinality: fixed Trial 36, five-fold CV\n",
-                    "Lambda 0.3, 150 epochs per fold, no hyperparameter search.\n",
+                    "Lambda 0.3, 200 epochs per fold, no hyperparameter search.\n",
                     f"Implementation commit: `{commit}`.\n",
                 ],
             },
@@ -80,7 +80,7 @@ def main():
         "kernel_type": "notebook", "is_private": "true", "enable_gpu": "true",
         "enable_internet": "false", "machine_shape": "NvidiaTeslaT4",
         "dataset_sources": [DATASET], "competition_sources": [],
-        "kernel_sources": [], "model_sources": [],
+        "kernel_sources": [KERNEL], "model_sources": [],
     }
     (KAGGLE / "kernel-metadata.json").write_text(json.dumps(metadata, indent=2) + "\n")
 

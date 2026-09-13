@@ -1,4 +1,4 @@
-"""Fixed Trial-36, five subject folds, 150 epochs, marginal-cardinality lambda 0.3."""
+"""Fixed Trial-36, five subject folds, 200 epochs, marginal-cardinality lambda 0.3."""
 
 # ruff: noqa: E402 -- use this worktree with the shared virtualenv
 from __future__ import annotations
@@ -28,7 +28,7 @@ from cuhkx.limu_search import atomic_checkpoint, atomic_json, sha256_file
 
 PARENT_COMMIT = "0820c5d"
 WEIGHT = 0.3
-EPOCHS = 150
+EPOCHS = 200
 FOLDS = 5
 
 
