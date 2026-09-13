@@ -12,18 +12,20 @@ DATASET = "zafarnematov/cuhkx-joint-cardinality-marginal03-assets"
 KERNEL = "zafarnematov/cuhkx-joint-cardinality-marginal03-5fold"
 
 SOURCE = """from pathlib import Path
-import subprocess, sys, tarfile
+import subprocess, sys, shutil
 
 ASSETS = Path('/kaggle/input/cuhkx-joint-cardinality-marginal03-assets')
 WORK = Path('/kaggle/working/cuhkx-joint-cardinality-marginal03')
-ARCHIVE = ASSETS / 'cuhkx_project.tar.gz'
+ARCHIVE = ASSETS / 'cuhkx_project'
 FEATURES = ASSETS / 'stage2_train_hierarchical_aux12_v2.npz'
 OUTPUT = Path('/kaggle/working/joint_cardinality_marginal03_cv_5fold_150e')
-for path in (ARCHIVE, FEATURES):
-    assert path.is_file(), f'Missing private Kaggle asset: {path}'
+
+assert FEATURES.is_file(), f'Missing features: {FEATURES}'
+assert ARCHIVE.is_dir(), f'Missing private Kaggle code asset directory: {ARCHIVE}'
+
 WORK.mkdir(parents=True, exist_ok=True)
-with tarfile.open(ARCHIVE, 'r:gz') as archive:
-    archive.extractall(WORK, filter='data')
+shutil.copytree(ARCHIVE, WORK, dirs_exist_ok=True)
+
 command = [
     sys.executable, '-u', str(WORK / 'scripts/train_marginal_cardinality_kaggle.py'),
     '--features', str(FEATURES), '--output', str(OUTPUT),
