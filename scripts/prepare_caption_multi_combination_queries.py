@@ -23,7 +23,13 @@ def _write_array(destination: zipfile.ZipFile, name: str, value: np.ndarray) -> 
     destination.writestr(name + ".npy", buffer.getvalue())
 
 
-def upgrade(features: Path, questions: Path, output: Path, backend: Stage2Backend) -> Path:
+def upgrade(
+    features: Path,
+    questions: Path,
+    output: Path,
+    backend: Stage2Backend | None,
+    query_source: Path | None = None,
+) -> Path:
     if output.exists() or output.resolve() == features.resolve():
         raise ValueError("Choose a new output archive; existing files are never overwritten")
     rows = pd.read_csv(questions, dtype=str, keep_default_na=False).set_index("qa_id")
@@ -49,17 +55,29 @@ def upgrade(features: Path, questions: Path, output: Path, backend: Stage2Backen
                 unique[prompt_group] = len(groups)
                 groups.append(prompt_group)
             assignments.append((index, set_index, prompt_group))
-    vectors = []
-    for start in range(0, len(groups), 64):
-        vectors.extend(backend.encode_prompt_groups(groups[start:start + 64], normalize_each=True))
-        print(f"Encoded {min(start + 64, len(groups))}/{len(groups)} caption set prompts", flush=True)
-    encoded = np.stack(vectors).astype(np.float32)
-    if encoded.shape != (len(groups), width) or not np.isfinite(encoded).all():
-        raise ValueError("Invalid caption Combination query embeddings")
-    np.testing.assert_allclose(np.linalg.norm(encoded, axis=1), 1, atol=1e-5)
-    multi_text = np.zeros((len(ids), 15, width), dtype=np.float16)
-    for index, set_index, prompt_group in assignments:
-        multi_text[index, set_index] = encoded[unique[prompt_group]]
+    if query_source is not None:
+        with np.load(query_source, allow_pickle=False) as queries:
+            if (
+                not np.array_equal(ids, queries["qa_ids"].astype(str))
+                or not np.array_equal(categories, queries["categories"].astype(str))
+                or str(queries["multi_query_prompt_version"].item()) != TEXT_PROMPT_VERSION
+            ):
+                raise ValueError("Query source does not exactly match the target caption cache")
+            multi_text = queries["multi_text"].astype(np.float16)
+    else:
+        if backend is None:
+            raise ValueError("A text backend is required without --query-source")
+        vectors = []
+        for start in range(0, len(groups), 64):
+            vectors.extend(backend.encode_prompt_groups(groups[start:start + 64], normalize_each=True))
+            print(f"Encoded {min(start + 64, len(groups))}/{len(groups)} caption set prompts", flush=True)
+        encoded = np.stack(vectors).astype(np.float32)
+        if encoded.shape != (len(groups), width) or not np.isfinite(encoded).all():
+            raise ValueError("Invalid caption Combination query embeddings")
+        np.testing.assert_allclose(np.linalg.norm(encoded, axis=1), 1, atol=1e-5)
+        multi_text = np.zeros((len(ids), 15, width), dtype=np.float16)
+        for index, set_index, prompt_group in assignments:
+            multi_text[index, set_index] = encoded[unique[prompt_group]]
     selected = multi_text[multi_indices].astype(np.float32)
     if np.any(np.linalg.norm(selected, axis=-1) == 0):
         raise ValueError("A Multi set query was not encoded")
@@ -87,8 +105,14 @@ def main() -> None:
     parser.add_argument("--features", type=Path, required=True)
     parser.add_argument("--questions", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--query-source",
+        type=Path,
+        help="Validated cache from which to reuse exact caption Multi query embeddings.",
+    )
     args = parser.parse_args()
-    print(upgrade(args.features, args.questions, args.output, Stage2Backend.load(text_only=True)))
+    backend = None if args.query_source else Stage2Backend.load(text_only=True)
+    print(upgrade(args.features, args.questions, args.output, backend, args.query_source))
 
 
 if __name__ == "__main__":
