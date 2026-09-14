@@ -54,7 +54,7 @@ def test_native_attention_lengths_gradient_and_no_sensor_transformers():
     torch.nn.functional.cross_entropy(out, torch.tensor([0, 1])).backward()
     assert observed == [64] * 4 + [32] * 4 + [64] * 2
     for block in m.query_decoder:
-        assert len(block.cross_attention) == 4
+        assert len(block.cross_attention) == 10
         for attention in block.cross_attention:
             assert attention.in_proj_weight.grad.abs().sum() > 0
     grad = m.limu_projection.magnetic_adapter.extra_projection.weight.grad
@@ -307,17 +307,15 @@ def test_pairwise_auxiliary_alone_backpropagates_into_active_sequence_model():
                for p in m.sequence_blank_scorer.parameters())
 
 
-def test_backbone_sharing_identity_and_independent_projections_blocks():
+def test_independent_attention_parameters_and_storage_across_streams_and_blocks():
     m = model()
     groups = []
     for block in m.query_decoder:
         attentions = [block.cross_attention_for_stream(i) for i in range(10)]
-        assert len({id(a) for a in attentions}) == 4
-        assert all(a is attentions[0] for a in attentions[:4])
-        assert all(a is attentions[4] for a in attentions[4:8])
-        assert (
-            len({id(a) for a in (attentions[0], attentions[4], attentions[8], attentions[9])}) == 4
-        )
+        assert len({id(a) for a in attentions}) == 10
+        parameters = [p for a in attentions for p in a.parameters()]
+        assert len({id(p) for p in parameters}) == len(parameters)
+        assert len({p.data_ptr() for p in parameters}) == len(parameters)
         groups.append({id(p) for a in block.cross_attention for p in a.parameters()})
         assert (
             len(
@@ -327,7 +325,7 @@ def test_backbone_sharing_identity_and_independent_projections_blocks():
                     if isinstance(a, torch.nn.MultiheadAttention)
                 ]
             )
-            == 4
+            == 10
         )
         assert len(block.memory_norms) == 10 and len(block.pair_fusions) == 4
     assert not groups[0] & groups[1]
@@ -336,9 +334,9 @@ def test_backbone_sharing_identity_and_independent_projections_blocks():
     assert len(m.query_decoder) == 2
 
 
-@pytest.mark.parametrize("stream_index", range(8))
+@pytest.mark.parametrize("stream_index", range(10))
 @pytest.mark.parametrize("block_index", range(2))
-def test_each_visual_stream_alone_drives_its_shared_retrieval_gradient(stream_index, block_index):
+def test_each_stream_alone_drives_only_its_own_retrieval_gradient(stream_index, block_index):
     m = model()
     block = m.query_decoder[block_index]
     streams = [torch.randn(2, n, 16, requires_grad=True) for n in [64] * 4 + [32] * 4 + [64] * 2]
@@ -355,6 +353,21 @@ def test_each_visual_stream_alone_drives_its_shared_retrieval_gradient(stream_in
     for i, stream in enumerate(streams):
         if i != stream_index:
             assert stream.grad is None or not stream.grad.any()
+            assert all(p.grad is None or not p.grad.any()
+                       for p in block.cross_attention_for_stream(i).parameters())
+
+
+def test_shared_attention_checkpoint_rejected_and_parameter_increase():
+    m = model()
+    saved = {"decoder": "shared_category_mist", "architecture": dict(m.config),
+             "state_dict": m.state_dict()}
+    saved["architecture"].pop("cross_attention_sharing")
+    with pytest.raises(ValueError, match="independent_streams"):
+        _load_saved_shared_head(saved)
+    hidden = 16
+    per_attention = 4 * hidden * hidden + 4 * hidden
+    assert sum(p.numel() for b in m.query_decoder for p in b.cross_attention.parameters()) == 20 * per_attention
+    assert m.config["cross_attention_sharing"] == "independent_streams"
 
 
 def test_joint_multi_cardinality_shapes_gradients_and_set_equivariance():

@@ -1,5 +1,10 @@
 # Controlled Sequence objective experiment
 
+The verification below records change 1 at commit `c155390`. Change 2, requested
+subsequently, makes cross-attention independent across all ten streams. Therefore
+the architecture/parameter-count invariance statements below apply to change 1
+only. See `independent-stream-cross-attention.md` for the current architecture.
+
 Parent: `codex/multi-combination-probability-fusion` at `e8457a504217d4d9cb967745bf8e8bd5e61ef193`.
 Child: `experiment/multi-combination-fusion-sequence-ctc025-permutation`.
 Historical reference: `experiment/sequence-ctc025-permutation-category-crossattn`

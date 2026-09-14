@@ -2968,6 +2968,8 @@ def _fit_shared_categories(
     if sequence_decoder != "ctc" and pairwise_weight != 0:
         raise ValueError("The pairwise auxiliary experiment requires CTC")
     if resume_state is not None:
+        if resume_state["architecture"].get("cross_attention_sharing") != "independent_streams":
+            raise ValueError("Cannot resume without independent_streams cross-attention")
         if resume_state["architecture"].get("architecture_version") != HEAD_FORMAT_VERSION:
             raise ValueError("Cannot resume an old checkpoint; Format-31 architecture is required")
         if resume_state.get("sequence_pairwise_loss_weight") != pairwise_weight:
@@ -3406,8 +3408,8 @@ def _fit_shared_categories(
                 "independent_sensor_temporal_encoders": False,
                 "sensor_temporal_encoder_layers": 0,
                 "cross_attention_streams": 10,
-                "cross_attention_unique_modules_per_block": 4,
-                "cross_attention_sharing": "backbone",
+                "cross_attention_unique_modules_per_block": 10,
+                "cross_attention_sharing": "independent_streams",
                 "native_stream_windows": [64] * 4 + [32] * 4 + [64] * 2,
                 "shared_temporal_encoders_across_categories": True,
                 "shared_query_decoder": True,
@@ -3433,8 +3435,8 @@ def _fit_shared_categories(
         "independent_sensor_temporal_encoders": False,
         "sensor_temporal_encoder_layers": 0,
         "cross_attention_streams": 10,
-        "cross_attention_unique_modules_per_block": 4,
-        "cross_attention_sharing": "backbone",
+        "cross_attention_unique_modules_per_block": 10,
+        "cross_attention_sharing": "independent_streams",
         "native_stream_windows": [64] * 4 + [32] * 4 + [64] * 2,
         "shared_temporal_encoders_across_categories": True,
         "shared_query_decoder": True,
@@ -4167,6 +4169,8 @@ def _load_saved_shared_head(saved: dict[str, Any]) -> SharedCategoryMISTHead:
     if saved["architecture"].get("multi_formulation") != "joint_15_set_v1":
         raise ValueError("Old Multi checkpoint: use its original source; joint_15_set_v1 required")
     architecture = dict(saved["architecture"])
+    # Older Format-31 checkpoints used four backbone-shared attention modules.
+    architecture.setdefault("cross_attention_sharing", "backbone")
     # Parent checkpoints predate category-conditioned retrieval and adapters.
     architecture.setdefault("decoder_adaptation", "none")
     architecture.setdefault("emotion_memory_adapter", "none")

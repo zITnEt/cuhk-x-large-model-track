@@ -90,8 +90,8 @@ def test_architectural_isolation():
     seq = model.forward_sequence(video, text, mask, vjepa_video=vjepa)
     assert seq.shape == (B, 64, 5) # 64 windows, 4 options + 1 blank
     
-    assert len(model.query_decoder[0].cross_attention) == 4
-    assert model.query_decoder[0].STREAM_ATTENTION_GROUPS == (0, 0, 0, 0, 1, 1, 1, 1, 2, 3)
+    assert len(model.query_decoder[0].cross_attention) == 10
+    assert model.query_decoder[0].STREAM_ATTENTION_GROUPS == tuple(range(10))
     
     s1 = model.classification_scorers["single"][1].weight
     s2 = model.classification_scorers["emotion"][1].weight

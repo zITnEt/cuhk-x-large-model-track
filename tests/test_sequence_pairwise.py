@@ -66,11 +66,11 @@ def test_historical_pairwise_implementation_and_clamping_match():
     assert torch.isfinite(loss) and loss > 13
 
 
-def test_architecture_inference_and_nonsequence_training_unchanged_from_parent():
+def test_inference_and_nonsequence_losses_unchanged_from_parent():
     parent = subprocess.check_output(['git', 'show', 'e8457a5:src/cuhkx/stage2_head.py'], text=True)
     before = ast.parse(parent)
     after = ast.parse(inspect.getsource(head))
-    allowed = {'sequence_pairwise_loss', '_fit_shared_categories', '_shared_validation_report'}
+    allowed = {'sequence_pairwise_loss', '_fit_shared_categories', '_shared_validation_report', '_load_saved_shared_head'}
     current = {n.name: n for n in after.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
     for node in before.body:
         if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name not in allowed:
@@ -81,5 +81,5 @@ def test_architecture_inference_and_nonsequence_training_unchanged_from_parent()
                 if isinstance(n, ast.If) and ast.unparse(n.test) in ("category == 'multi'", "category == 'emotion'")]
     assert branches(before) == branches(after)
     root = Path(head.__file__).resolve().parents[2]
-    for path in ('src/cuhkx/hierarchical_head.py', 'src/cuhkx/sequence_ctc.py'):
+    for path in ('src/cuhkx/sequence_ctc.py',):
         assert subprocess.check_output(['git', 'show', f'e8457a5:{path}']).decode().splitlines() == (root / path).read_text().splitlines()

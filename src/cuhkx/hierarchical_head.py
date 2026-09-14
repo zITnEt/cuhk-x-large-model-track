@@ -53,8 +53,8 @@ class EvidenceFusion(nn.Module):
 
 
 class HierarchicalDecoderBlock(nn.Module):
-    # Ten retrieval calls remain independent; only the backbone-specific rule is shared.
-    STREAM_ATTENTION_GROUPS = (0, 0, 0, 0, 1, 1, 1, 1, 2, 3)
+    # Every stream owns its Q/K/V and output projections within each block.
+    STREAM_ATTENTION_GROUPS = tuple(range(10))
 
     def __init__(self, hidden, heads, dropout, category_count=0):
         super().__init__()
@@ -67,7 +67,7 @@ class HierarchicalDecoderBlock(nn.Module):
         self.cross_attention = nn.ModuleList(
             [
                 nn.MultiheadAttention(hidden, heads, dropout=dropout, batch_first=True)
-                for _ in range(4)
+                for _ in range(10)
             ]
         )
         self.pair_fusions = nn.ModuleList([EvidenceFusion(hidden, 2) for _ in range(4)])
@@ -175,6 +175,7 @@ class SharedCategoryMISTHead(nn.Module):
         sequence_decoder="ctc",
         sequence_temporal_layers=2,
         architecture_version=31,
+        cross_attention_sharing="independent_streams",
         multi_formulation="joint_15_set_v1",
         single_choice_scorer=DELTA_SINGLE_ANSWER_SCORER,
         decoder_adaptation="category_film_adapter_v1",
@@ -182,6 +183,8 @@ class SharedCategoryMISTHead(nn.Module):
         multi_probability_fusion="combination_03_multi_07_v1",
     ):
         super().__init__()
+        if cross_attention_sharing != "independent_streams":
+            raise ValueError("This experiment requires independent_streams cross-attention; shared-attention checkpoints require their original branch")
         if single_choice_scorer not in (SINGLE_ANSWER_SCORER, DELTA_SINGLE_ANSWER_SCORER):
             raise ValueError("This head requires one of the supported single-answer scorers")
         from .stage2_head import TRAINABLE_CATEGORIES, DilatedTemporalSequenceEncoder
@@ -224,6 +227,7 @@ class SharedCategoryMISTHead(nn.Module):
             sequence_decoder=sequence_decoder,
             sequence_temporal_layers=sequence_temporal_layers,
             architecture_version=architecture_version,
+            cross_attention_sharing=cross_attention_sharing,
             single_choice_scorer=single_choice_scorer,
             decoder_adaptation=decoder_adaptation,
             emotion_memory_adapter=emotion_memory_adapter,
