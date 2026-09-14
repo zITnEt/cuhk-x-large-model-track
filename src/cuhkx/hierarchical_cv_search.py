@@ -237,6 +237,7 @@ def run(args):
                     "skeleton_contract": features.skeleton_contract,
                     "iv2_resolution_contract": features.iv2_resolution_contract,
                     "text_prompt_version": features.text_prompt_version,
+                    "multi_query_prompt_version": features.multi_query_prompt_version,
                     "default_windows": 64,
                     "temporal_windows": 64,
                     "heads": heads,

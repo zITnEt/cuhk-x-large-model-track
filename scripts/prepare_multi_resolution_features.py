@@ -81,6 +81,10 @@ def prepare(source_64: Path, source_16: Path, source_8: Path, output: Path) -> P
             raise ValueError(
                 f"The 64-window source must contain the new {PROMPT_VERSION} query embeddings"
             )
+        if str(archive.get("multi_query_prompt_version", np.asarray("")).item()) != PROMPT_VERSION:
+            raise ValueError(
+                f"The 64-window source must contain {PROMPT_VERSION} Multi Combination queries"
+            )
         if archive["video"].shape[1:] != (6, 64, 512):
             raise ValueError("Expected the base video array shaped [N,6,64,512]")
 

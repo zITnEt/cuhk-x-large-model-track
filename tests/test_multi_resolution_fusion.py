@@ -46,6 +46,7 @@ def test_prepare_preserves_new_queries_and_adds_aligned_resolutions(tmp_path):
         option_mask=np.ones((2, 4), dtype=bool),
         targets=np.asarray([[1, 0, 0, 0], [1, 1, 0, 0]], dtype=np.float32),
         text_prompt_version=np.asarray("caption_ensemble_v2"),
+        multi_query_prompt_version=np.asarray("caption_ensemble_v2"),
         **common,
     )
     visual_common = {**common, "modality_mask": common["modality_mask"][:, :4]}

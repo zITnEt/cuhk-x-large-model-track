@@ -27,6 +27,8 @@ def prepare(parent_manifest: Path, features_path: Path, output: Path) -> Path:
         raise ValueError("The experiment cache is missing multi-resolution IV2 features")
     if features.text_prompt_version != "caption_ensemble_v2":
         raise ValueError("The experiment cache is missing the new query embeddings")
+    if features.multi_query_prompt_version != "caption_ensemble_v2":
+        raise ValueError("The experiment cache is missing caption-v2 Multi Combination queries")
     fold_ids = [qa_id for fold in parent["folds"] for qa_id in fold["qa_ids"]]
     if len(fold_ids) != len(features.qa_ids) or set(fold_ids) != set(features.qa_ids.astype(str)):
         raise ValueError("Parent folds do not partition the new feature cache exactly once")
@@ -42,6 +44,7 @@ def prepare(parent_manifest: Path, features_path: Path, output: Path) -> Path:
             "iv2_resolutions": [64, 16, 8],
             "frames_per_window": 4,
             "query_prompt_version": features.text_prompt_version,
+            "multi_query_prompt_version": features.multi_query_prompt_version,
             "iv2_resolution_contract": json.loads(features.iv2_resolution_contract),
         },
         "selection_note": (

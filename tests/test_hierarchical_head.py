@@ -181,6 +181,7 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
         iv2_video_8=r8.repeat(6, 1, 1, 1).numpy(),
         iv2_resolution_contract="test_v1",
         text_prompt_version="caption_ensemble_v2",
+        multi_query_prompt_version="caption_ensemble_v2",
         multi_text=np.random.default_rng(7).normal(size=(n, 15, 512)).astype(np.float32),
         sequence_text=np.zeros((n, 24, 512)),
         option_mask=np.ones((n, 4), bool),

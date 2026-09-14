@@ -1261,6 +1261,7 @@ class FeatureSet:
     iv2_video_8: np.ndarray | None = None
     iv2_resolution_contract: str = ""
     text_prompt_version: str = ""
+    multi_query_prompt_version: str = ""
 
     @classmethod
     def load(cls, path: Path) -> FeatureSet:
@@ -1423,6 +1424,10 @@ class FeatureSet:
                 str(data["text_prompt_version"].item())
                 if "text_prompt_version" in data else ""
             )
+            multi_query_prompt_version = (
+                str(data["multi_query_prompt_version"].item())
+                if "multi_query_prompt_version" in data else ""
+            )
             return cls(
                 qa_ids=data["qa_ids"].astype(str),
                 paths=paths,
@@ -1449,6 +1454,7 @@ class FeatureSet:
                 iv2_video_8=iv2_video_8,
                 iv2_resolution_contract=iv2_resolution_contract,
                 text_prompt_version=text_prompt_version,
+                multi_query_prompt_version=multi_query_prompt_version,
             )
 
 
@@ -3049,6 +3055,8 @@ def _fit_shared_categories(
         )
     if features.text_prompt_version != "caption_ensemble_v2":
         raise ValueError("Format-32 training requires caption_ensemble_v2 query embeddings")
+    if features.multi_query_prompt_version != "caption_ensemble_v2":
+        raise ValueError("Format-32 training requires caption-v2 Multi Combination queries")
     iv2_video_16 = _normalized_feature_tensor(features.iv2_video_16, device=device)
     iv2_video_8 = _normalized_feature_tensor(features.iv2_video_8, device=device)
 
@@ -4025,6 +4033,7 @@ def train_heads(
         "skeleton_contract": features.skeleton_contract,
         "iv2_resolution_contract": features.iv2_resolution_contract,
         "text_prompt_version": features.text_prompt_version,
+        "multi_query_prompt_version": features.multi_query_prompt_version,
         "default_windows": int(features.default_windows),
         "temporal_windows": int(features.temporal_windows),
         "seed": int(seed),
@@ -4424,6 +4433,8 @@ def build_predictions(
         raise ValueError("Head and multi-resolution IV2 preprocessing contracts do not match")
     if checkpoint.get("text_prompt_version", "") != features.text_prompt_version:
         raise ValueError("Head and query-embedding prompt versions do not match")
+    if checkpoint.get("multi_query_prompt_version", "") != features.multi_query_prompt_version:
+        raise ValueError("Head and Multi query-embedding prompt versions do not match")
 
     head_sets = checkpoint.get("fold_heads", [checkpoint["heads"]])
     if not head_sets:
