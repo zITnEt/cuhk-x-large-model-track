@@ -33,6 +33,8 @@ def inputs():
         torch.randn(2, 4, 512),
         torch.ones(2, 6, dtype=torch.bool),
         torch.randn(2, 4, 32, 16),
+        torch.randn(2, 4, 16, 512),
+        torch.randn(2, 4, 8, 512),
     )
 
 
@@ -43,16 +45,19 @@ def model():
 
 def test_native_attention_lengths_gradient_and_no_sensor_transformers():
     m = model()
-    v, t, mask, vj = inputs()
+    v, t, mask, vj, r16, r8 = inputs()
     assert not any(isinstance(x, torch.nn.TransformerEncoder) for x in m.modules())
     observed = []
     handles = [
         a.register_forward_pre_hook(lambda _, args: observed.append(args[1].shape[1]))
         for a in m.query_decoder[0].cross_attention
     ]
-    out = m.forward_classification("emotion", v, t, mask, vjepa_video=vj)
+    out = m.forward_classification(
+        "emotion", v, t, mask, vjepa_video=vj,
+        iv2_video_16=r16, iv2_video_8=r8,
+    )
     torch.nn.functional.cross_entropy(out, torch.tensor([0, 1])).backward()
-    assert observed == [64] * 4 + [32] * 4 + [64] * 2
+    assert observed == [64] * 4 + [16] * 4 + [8] * 4 + [32] * 4 + [64] * 2
     for block in m.query_decoder:
         assert len(block.cross_attention) == 4
         for attention in block.cross_attention:
@@ -65,30 +70,44 @@ def test_native_attention_lengths_gradient_and_no_sensor_transformers():
 
 def test_masked_inputs_cannot_change_output_and_visual_pair_fallback():
     m = model()
-    v, t, mask, vj = inputs()
+    v, t, mask, vj, r16, r8 = inputs()
     mask[:, [0, 4, 5]] = False
-    initial, a, _, diag = m._encode(v, t, mask, vjepa_video=vj, return_weights=True)
+    initial, a, _, diag = m._encode(
+        v, t, mask, vjepa_video=vj, iv2_video_16=r16, iv2_video_8=r8,
+        return_weights=True,
+    )
     v[:, [0, 4, 5]] *= 100
     vj[:, 0] *= 100
-    _, b, _ = m._encode(v, t, mask, vjepa_video=vj)
+    r16[:, 0] *= 100
+    r8[:, 0] *= 100
+    _, b, _ = m._encode(
+        v, t, mask, vjepa_video=vj, iv2_video_16=r16, iv2_video_8=r8,
+    )
     torch.testing.assert_close(a, b)
     assert (diag["modality_weights"][..., [0, 4, 5]] == 0).all()
     assert (diag["pair_weights"][:, :, 0] == 0).all()
     # A physical stream can be available with only its IV2 backbone present.
     mask[:, 0] = True
     vj[:, 0] = 0
-    _, _, _, diag = m._encode(v, t, mask, vjepa_video=vj, return_weights=True)
+    _, _, _, diag = m._encode(
+        v, t, mask, vjepa_video=vj, iv2_video_16=r16, iv2_video_8=r8,
+        return_weights=True,
+    )
     torch.testing.assert_close(diag["pair_weights"][:, :, 0, 0], torch.ones(2, 4))
     assert (diag["pair_weights"][:, :, 0, 1] == 0).all()
 
 
 def test_sequence_native_timeline_ctc_and_candidate_permutation():
     m = model()
-    v, t, mask, vj = inputs()
-    scores = m.forward_sequence(v, t, mask, vjepa_video=vj)
+    v, t, mask, vj, r16, r8 = inputs()
+    scores = m.forward_sequence(
+        v, t, mask, vjepa_video=vj, iv2_video_16=r16, iv2_video_8=r8,
+    )
     assert scores.shape == (2, 64, 5)
     perm = [2, 0, 3, 1]
-    permuted = m.forward_sequence(v, t[:, perm], mask, vjepa_video=vj)
+    permuted = m.forward_sequence(
+        v, t[:, perm], mask, vjepa_video=vj, iv2_video_16=r16, iv2_video_8=r8,
+    )
     torch.testing.assert_close(permuted[..., :4], scores[..., perm], atol=2e-6, rtol=2e-5)
     torch.testing.assert_close(permuted[..., 4], scores[..., 4], atol=2e-6, rtol=2e-5)
     loss = sequence_ctc_loss(scores, torch.tensor([0, 1]))
@@ -144,7 +163,7 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
 
     from cuhkx import stage2_head as head
 
-    v, text, mask, vj = inputs()
+    v, text, mask, vj, r16, r8 = inputs()
     categories = [c for c in head.TRAINABLE_CATEGORIES for _ in range(2)]
     n = len(categories)
     features = head.FeatureSet(
@@ -158,6 +177,10 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
         text=text.repeat(6, 1, 1).numpy(),
         modality_mask=mask.repeat(6, 1).numpy(),
         vjepa_video=vj.repeat(6, 1, 1, 1).numpy(),
+        iv2_video_16=r16.repeat(6, 1, 1, 1).numpy(),
+        iv2_video_8=r8.repeat(6, 1, 1, 1).numpy(),
+        iv2_resolution_contract="test_v1",
+        text_prompt_version="caption_ensemble_v2",
         multi_text=np.random.default_rng(7).normal(size=(n, 15, 512)).astype(np.float32),
         sequence_text=np.zeros((n, 24, 512)),
         option_mask=np.ones((n, 4), bool),
@@ -265,7 +288,7 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
             hyperparameters={**params, "sequence_pairwise_loss_weight": 0.2},
             resume_state=all_progress[0],
         )
-    with pytest.raises(ValueError, match="Format-31"):
+    with pytest.raises(ValueError, match="Format-32"):
         old_resume = deepcopy(all_progress[0])
         old_resume["architecture"].pop("architecture_version")
         head._fit_shared_categories(
@@ -282,8 +305,10 @@ def test_pairwise_auxiliary_alone_backpropagates_into_active_sequence_model():
     from cuhkx.stage2_head import sequence_pairwise_loss
 
     m = model()
-    v, t, mask, vj = inputs()
-    scores = m.forward_sequence(v, t, mask, vjepa_video=vj)
+    v, t, mask, vj, r16, r8 = inputs()
+    scores = m.forward_sequence(
+        v, t, mask, vjepa_video=vj, iv2_video_16=r16, iv2_video_8=r8,
+    )
     sequence_pairwise_loss(scores, torch.tensor([0, 23])).backward()
     assert m.sequence_alignment_key.weight.grad.abs().sum() > 0
     assert m.query_decoder[0].cross_attention[0].in_proj_weight.grad.abs().sum() > 0
@@ -295,12 +320,14 @@ def test_backbone_sharing_identity_and_independent_projections_blocks():
     m = model()
     groups = []
     for block in m.query_decoder:
-        attentions = [block.cross_attention_for_stream(i) for i in range(10)]
+        attentions = [block.cross_attention_for_stream(i) for i in range(18)]
         assert len({id(a) for a in attentions}) == 4
-        assert all(a is attentions[0] for a in attentions[:4])
-        assert all(a is attentions[4] for a in attentions[4:8])
+        assert all(a is attentions[0] for a in attentions[:12])
+        assert all(a is attentions[12] for a in attentions[12:16])
         assert (
-            len({id(a) for a in (attentions[0], attentions[4], attentions[8], attentions[9])}) == 4
+            len(
+                {id(a) for a in (attentions[0], attentions[12], attentions[16], attentions[17])}
+            ) == 4
         )
         groups.append({id(p) for a in block.cross_attention for p in a.parameters()})
         assert (
@@ -313,19 +340,21 @@ def test_backbone_sharing_identity_and_independent_projections_blocks():
             )
             == 4
         )
-        assert len(block.memory_norms) == 10 and len(block.pair_fusions) == 4
+        assert len(block.memory_norms) == 18
+        assert len(block.resolution_fusions) == len(block.pair_fusions) == 4
     assert not groups[0] & groups[1]
     assert len({id(p[1].weight) for p in m.stream_projections}) == 8
     assert m.modality_embedding.shape == (10, 16)
     assert len(m.query_decoder) == 2
 
 
-@pytest.mark.parametrize("stream_index", range(8))
+@pytest.mark.parametrize("stream_index", range(16))
 @pytest.mark.parametrize("block_index", range(2))
 def test_each_visual_stream_alone_drives_its_shared_retrieval_gradient(stream_index, block_index):
     m = model()
     block = m.query_decoder[block_index]
-    streams = [torch.randn(2, n, 16, requires_grad=True) for n in [64] * 4 + [32] * 4 + [64] * 2]
+    lengths = [64] * 4 + [16] * 4 + [8] * 4 + [32] * 4 + [64] * 2
+    streams = [torch.randn(2, n, 16, requires_grad=True) for n in lengths]
     weights = [torch.zeros(2, s.shape[1]) for s in streams]
     weights[stream_index].fill_(1)
     query = torch.randn(2, 4, 16)
@@ -345,8 +374,10 @@ def test_joint_multi_cardinality_shapes_gradients_and_set_equivariance():
     from cuhkx.stage2_head import MULTI_COMBINATION_LABELS, _multi_set_log_probabilities
 
     m = model()
-    v, t, mask, vj = inputs()
-    option, count = m.forward_multi(v, t, mask, vjepa_video=vj)
+    v, t, mask, vj, r16, r8 = inputs()
+    option, count = m.forward_multi(
+        v, t, mask, vjepa_video=vj, iv2_video_16=r16, iv2_video_8=r8,
+    )
     assert option.shape == count.shape == (2, 4)
     assert not hasattr(m, "multi_cardinality_phi")
     assert not hasattr(m, "multi_evidence_norm")
@@ -356,7 +387,10 @@ def test_joint_multi_cardinality_shapes_gradients_and_set_equivariance():
     ] == [(41, 64), (64, 4)]
     assert m.multi_cardinality_rho[0].normalized_shape == (41,)
     permutation = [2, 0, 3, 1]
-    po, pc = m.forward_multi(v, t[:, permutation], mask, vjepa_video=vj)
+    po, pc = m.forward_multi(
+        v, t[:, permutation], mask, vjepa_video=vj,
+        iv2_video_16=r16, iv2_video_8=r8,
+    )
     torch.testing.assert_close(po, option[:, permutation], atol=2e-6, rtol=2e-5)
     torch.testing.assert_close(pc, count, atol=2e-6, rtol=2e-5)
     sets = _multi_set_log_probabilities(option, count)
@@ -375,13 +409,13 @@ def test_joint_multi_cardinality_shapes_gradients_and_set_equivariance():
         assert all(p.grad is not None and p.grad.abs().sum() > 0 for p in module.parameters())
 
 
-def test_format30_rejected_and_format31_strict_roundtrip(tmp_path):
+def test_old_format_rejected_and_format32_strict_roundtrip(tmp_path):
     import json
 
     m = model()
     config = dict(m.config)
     del config["architecture_version"]
-    with pytest.raises(ValueError, match="Format-30"):
+    with pytest.raises(ValueError, match="Format-32"):
         _load_saved_shared_head(
             {
                 "decoder": "shared_category_mist",
@@ -389,15 +423,17 @@ def test_format30_rejected_and_format31_strict_roundtrip(tmp_path):
                 "state_dict": m.state_dict(),
             }
         )
-    path = tmp_path / "format31.pt"
+    path = tmp_path / "format32.pt"
     torch.save(
         {"decoder": "shared_category_mist", "architecture": m.config, "state_dict": m.state_dict()},
         path,
     )
     restored = _load_saved_shared_head(torch.load(path, weights_only=True))
-    v, t, mask, vj = inputs()
+    v, t, mask, vj, r16, r8 = inputs()
     torch.testing.assert_close(
-        m.forward_multi(v, t, mask, vjepa_video=vj),
-        restored.forward_multi(v, t, mask, vjepa_video=vj),
+        m.forward_multi(v, t, mask, vjepa_video=vj, iv2_video_16=r16, iv2_video_8=r8),
+        restored.forward_multi(
+            v, t, mask, vjepa_video=vj, iv2_video_16=r16, iv2_video_8=r8,
+        ),
     )
-    assert json.loads(json.dumps(restored.config))["architecture_version"] == 31
+    assert json.loads(json.dumps(restored.config))["architecture_version"] == 32

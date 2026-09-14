@@ -63,7 +63,9 @@ def main():
     atomic_checkpoint(final, {"format_version": HEAD_FORMAT_VERSION, "dimension": 512,
         "modalities": list(features.modalities), "imu_encoder": features.imu_encoder,
         "imu_contract": features.imu_contract, "skeleton_encoder": features.skeleton_encoder,
-        "skeleton_contract": features.skeleton_contract, "default_windows": 64,
+        "skeleton_contract": features.skeleton_contract,
+        "iv2_resolution_contract": features.iv2_resolution_contract, "default_windows": 64,
+        "text_prompt_version": features.text_prompt_version,
         "temporal_windows": 64, "heads": heads, "report": {}, "provenance": manifest,
         "train_eval_report": last.get("train_eval_report")})
     del state

@@ -18,12 +18,14 @@ def setup_model():
     text = torch.randn(2, 4, 512)
     mask = torch.ones(2, 6, dtype=torch.bool)
     vj = torch.randn(2, 4, 32, 16)
+    r16 = torch.randn(2, 4, 16, 512)
+    r8 = torch.randn(2, 4, 8, 512)
     sets = torch.randn(2, 15, 512)
-    return model, video, text, mask, vj, sets
+    return model, video, text, mask, vj, r16, r8, sets
 
 
 def test_fusion_matches_arithmetic_probabilities_and_routes_gradients():
-    model, v, t, mask, vj, sets = setup_model()
+    model, v, t, mask, vj, r16, r8, sets = setup_model()
     routes = []
     original = model._decode
     def decode(query, streams, weights, category):
@@ -32,8 +34,12 @@ def test_fusion_matches_arithmetic_probabilities_and_routes_gradients():
     model._decode = decode
     log_p, options, counts, combination = model.forward_multi_distribution(
         v, t, mask, multi_text=sets, vjepa_video=vj,
+        iv2_video_16=r16, iv2_video_8=r8,
     )
-    expected = .3 * combination.softmax(-1) + .7 * _multi_set_log_probabilities(options, counts).exp()
+    expected = (
+        .3 * combination.softmax(-1)
+        + .7 * _multi_set_log_probabilities(options, counts).exp()
+    )
     torch.testing.assert_close(log_p.exp(), expected)
     torch.testing.assert_close(log_p.exp().sum(-1), torch.ones(2))
     assert routes == [("multi", 4), ("combination", 15)]
@@ -48,21 +54,38 @@ def test_fusion_matches_arithmetic_probabilities_and_routes_gradients():
 
 
 def test_missing_queries_rejected_and_checkpoint_mode_preserved():
-    model, v, t, mask, vj, sets = setup_model()
+    model, v, t, mask, vj, r16, r8, sets = setup_model()
     with pytest.raises(ValueError, match="15 encoded"):
-        model.forward_multi_distribution(v, t, mask, vjepa_video=vj)
+        model.forward_multi_distribution(
+            v, t, mask, vjepa_video=vj, iv2_video_16=r16, iv2_video_8=r8,
+        )
     with pytest.raises(ValueError, match="rebuild"):
-        model.forward_multi_distribution(v, t, mask, multi_text=sets * 0, vjepa_video=vj)
-    saved = {"decoder": "shared_category_mist", "architecture": model.config, "state_dict": model.state_dict()}
+        model.forward_multi_distribution(
+            v, t, mask, multi_text=sets * 0, vjepa_video=vj,
+            iv2_video_16=r16, iv2_video_8=r8,
+        )
+    saved = {
+        "decoder": "shared_category_mist",
+        "architecture": model.config,
+        "state_dict": model.state_dict(),
+    }
     restored = _load_saved_shared_head(saved)
     torch.testing.assert_close(
-        restored.forward_multi_distribution(v, t, mask, multi_text=sets, vjepa_video=vj)[0],
-        model.forward_multi_distribution(v, t, mask, multi_text=sets, vjepa_video=vj)[0],
+        restored.forward_multi_distribution(
+            v, t, mask, multi_text=sets, vjepa_video=vj,
+            iv2_video_16=r16, iv2_video_8=r8,
+        )[0],
+        model.forward_multi_distribution(
+            v, t, mask, multi_text=sets, vjepa_video=vj,
+            iv2_video_16=r16, iv2_video_8=r8,
+        )[0],
     )
     saved["architecture"] = dict(model.config)
     saved["architecture"].pop("multi_probability_fusion")
     parent = _load_saved_shared_head(saved)
-    log_p, options, counts, _ = parent.forward_multi_distribution(v, t, mask, vjepa_video=vj)
+    log_p, options, counts, _ = parent.forward_multi_distribution(
+        v, t, mask, vjepa_video=vj, iv2_video_16=r16, iv2_video_8=r8,
+    )
     torch.testing.assert_close(log_p, _multi_set_log_probabilities(options, counts))
 
 
@@ -87,12 +110,16 @@ def test_queries_use_combination_prompts_in_canonical_set_order():
 
 def test_saved_prediction_helper_matches_fused_forward():
     from cuhkx.stage2_head import _apply_saved_shared_multi_distribution, _mean_score_probabilities
-    model, v, t, mask, vj, sets = setup_model()
-    expected = model.forward_multi_distribution(v, t, mask, multi_text=sets, vjepa_video=vj)[0]
+    model, v, t, mask, vj, r16, r8, sets = setup_model()
+    expected = model.forward_multi_distribution(
+        v, t, mask, multi_text=sets, vjepa_video=vj,
+        iv2_video_16=r16, iv2_video_8=r8,
+    )[0]
     rows = [
         _apply_saved_shared_multi_distribution(
             v[i].numpy(), t[i].numpy(), mask[i].numpy(), model,
             multi_text=sets[i].numpy(), vjepa_video=vj[i].numpy(),
+            iv2_video_16=r16[i].numpy(), iv2_video_8=r8[i].numpy(),
         ) for i in range(2)
     ]
     np.testing.assert_allclose(np.stack(rows), expected.detach().numpy(), atol=2e-6)

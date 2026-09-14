@@ -50,7 +50,7 @@ from .stgcnpp import SKELETON_ENCODER
 from .submission import build_submission, validate_frame
 
 FEATURE_FORMAT_VERSION = 7
-HEAD_FORMAT_VERSION = 31
+HEAD_FORMAT_VERSION = 32
 MEDIA_CACHE_FORMAT_VERSION = 2
 PACKED_IMU_ENCODERS = (IMU_ENCODER, FULL_IMU_ENCODER)
 DEFAULT_SEARCH_POINTS = 50
@@ -1257,6 +1257,10 @@ class FeatureSet:
     skeleton_encoder: str = "handcrafted"
     skeleton_contract: str = ""
     vjepa_video: np.ndarray | None = None
+    iv2_video_16: np.ndarray | None = None
+    iv2_video_8: np.ndarray | None = None
+    iv2_resolution_contract: str = ""
+    text_prompt_version: str = ""
 
     @classmethod
     def load(cls, path: Path) -> FeatureSet:
@@ -1389,6 +1393,36 @@ class FeatureSet:
             vjepa_video = data["vjepa_video"].astype(np.float32) if "vjepa_video" in data else None
             if vjepa_video is not None:
                 vjepa_video = _propagate_recording_vjepa_features(vjepa_video, paths)
+            iv2_video_16 = (
+                data["iv2_video_16"].astype(np.float32) if "iv2_video_16" in data else None
+            )
+            iv2_video_8 = (
+                data["iv2_video_8"].astype(np.float32) if "iv2_video_8" in data else None
+            )
+            if (iv2_video_16 is None) != (iv2_video_8 is None):
+                raise ValueError("Multi-resolution caches require both 16- and 8-window IV2 arrays")
+            if iv2_video_16 is not None:
+                expected_prefix = (video.shape[0], 4)
+                if iv2_video_16.shape != (*expected_prefix, 16, video.shape[-1]):
+                    raise ValueError("Expected iv2_video_16 shaped [question,4,16,dim]")
+                if iv2_video_8.shape != (*expected_prefix, 8, video.shape[-1]):
+                    raise ValueError("Expected iv2_video_8 shaped [question,4,8,dim]")
+                if not np.isfinite(iv2_video_16).all() or not np.isfinite(iv2_video_8).all():
+                    raise ValueError("Multi-resolution IV2 features must be finite")
+                for resolution in (iv2_video_16, iv2_video_8):
+                    present = np.any(resolution != 0, axis=(-2, -1))
+                    if not np.array_equal(present, modality_mask[:, :4]):
+                        raise ValueError(
+                            "Multi-resolution IV2 availability disagrees with the 64-window cache"
+                        )
+            iv2_resolution_contract = (
+                str(data["iv2_resolution_contract"].item())
+                if "iv2_resolution_contract" in data else ""
+            )
+            text_prompt_version = (
+                str(data["text_prompt_version"].item())
+                if "text_prompt_version" in data else ""
+            )
             return cls(
                 qa_ids=data["qa_ids"].astype(str),
                 paths=paths,
@@ -1411,6 +1445,10 @@ class FeatureSet:
                 skeleton_encoder=skeleton_encoder,
                 skeleton_contract=skeleton_contract,
                 vjepa_video=vjepa_video,
+                iv2_video_16=iv2_video_16,
+                iv2_video_8=iv2_video_8,
+                iv2_resolution_contract=iv2_resolution_contract,
+                text_prompt_version=text_prompt_version,
             )
 
 
@@ -2706,6 +2744,8 @@ def _shared_validation_report(
     hyperparameters: dict[str, float],
     batch_size: int = HEAD_TRAINING_BATCH_SIZE,
     vjepa_video: torch.Tensor | None = None,
+    iv2_video_16: torch.Tensor | None = None,
+    iv2_video_8: torch.Tensor | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Evaluate all tasks at one common shared-backbone checkpoint."""
     report: dict[str, dict[str, Any]] = {}
@@ -2721,20 +2761,25 @@ def _shared_validation_report(
             category_text = text[indices]
             category_modalities = modality_mask[indices]
             category_vjepa = vjepa_video[indices] if vjepa_video is not None else None
+            category_iv2_16 = iv2_video_16[indices] if iv2_video_16 is not None else None
+            category_iv2_8 = iv2_video_8[indices] if iv2_video_8 is not None else None
             if category == "multi":
                 category_multi_text = _normalized_feature_tensor(
                     features.multi_text[selected_np], device=video.device,
                 )
                 if category_vjepa is not None:
                     set_scores, option_logits, cardinality_logits, _ = _batched_forward(
-                        lambda v, t, m, vj, mt: model.forward_multi_distribution(
+                        lambda v, t, m, vj, r16, r8, mt: model.forward_multi_distribution(
                             v, t, m, vjepa_video=vj, multi_text=mt,
+                            iv2_video_16=r16, iv2_video_8=r8,
                         ),
                         batch_size,
                         category_video,
                         category_text,
                         category_modalities,
                         category_vjepa,
+                        category_iv2_16,
+                        category_iv2_8,
                         category_multi_text,
                     )
                 else:
@@ -2764,14 +2809,17 @@ def _shared_validation_report(
             elif category == "sequence":
                 if category_vjepa is not None:
                     window_scores = _batched_forward(
-                        lambda v, t, m, vj: model.forward_sequence(
-                            v, t, m, vjepa_video=vj
+                        lambda v, t, m, vj, r16, r8: model.forward_sequence(
+                            v, t, m, vjepa_video=vj,
+                            iv2_video_16=r16, iv2_video_8=r8,
                         ),
                         batch_size,
                         category_video,
                         category_text,
                         category_modalities,
                         category_vjepa,
+                        category_iv2_16,
+                        category_iv2_8,
                     )
                 else:
                     window_scores = _batched_forward(model.forward_sequence, batch_size,
@@ -2838,14 +2886,17 @@ def _shared_validation_report(
             else:
                 if category_vjepa is not None:
                     logits = _batched_forward(
-                        lambda v, t, m, vj: model.forward_classification(
-                            category, v, t, m, vjepa_video=vj
+                        lambda v, t, m, vj, r16, r8: model.forward_classification(
+                            category, v, t, m, vjepa_video=vj,
+                            iv2_video_16=r16, iv2_video_8=r8,
                         ),
                         batch_size,
                         category_video,
                         category_text,
                         category_modalities,
                         category_vjepa,
+                        category_iv2_16,
+                        category_iv2_8,
                     )
                 else:
                     logits = _batched_forward(
@@ -2950,7 +3001,7 @@ def _fit_shared_categories(
         raise ValueError("The pairwise auxiliary experiment requires CTC")
     if resume_state is not None:
         if resume_state["architecture"].get("architecture_version") != HEAD_FORMAT_VERSION:
-            raise ValueError("Cannot resume an old checkpoint; Format-31 architecture is required")
+            raise ValueError("Cannot resume an old checkpoint; Format-32 architecture is required")
         if resume_state.get("sequence_pairwise_loss_weight") != pairwise_weight:
             raise ValueError("Cannot resume with a different sequence pairwise loss weight")
     if (resume_state is not None
@@ -2992,6 +3043,14 @@ def _fit_shared_categories(
     vjepa_video = None
     if hasattr(features, "vjepa_video") and features.vjepa_video is not None:
         vjepa_video = _normalized_feature_tensor(features.vjepa_video, device=device)
+    if features.iv2_video_16 is None or features.iv2_video_8 is None:
+        raise ValueError(
+            "Format-32 training requires 64-, 16-, and 8-window InternVideo2 features"
+        )
+    if features.text_prompt_version != "caption_ensemble_v2":
+        raise ValueError("Format-32 training requires caption_ensemble_v2 query embeddings")
+    iv2_video_16 = _normalized_feature_tensor(features.iv2_video_16, device=device)
+    iv2_video_8 = _normalized_feature_tensor(features.iv2_video_8, device=device)
 
     option_mask = torch.from_numpy(features.option_mask).bool().to(device)
     targets = torch.from_numpy(features.targets).float().to(device)
@@ -3101,6 +3160,7 @@ def _fit_shared_categories(
         best_report = _shared_validation_report(
             model, features, validation, video, text, modality_mask, option_mask,
             targets, hyperparameters, batch_size=batch_size, vjepa_video=vjepa_video,
+            iv2_video_16=iv2_video_16, iv2_video_8=iv2_video_8,
         )
         best_score = _aggregate_validation_accuracy(best_report)
         best_state = _capture_module_state(model)
@@ -3133,12 +3193,16 @@ def _fit_shared_categories(
                     ),
                 )
                 batch_vjepa = vjepa_video[batch] if vjepa_video is not None else None
+                batch_iv2_16 = iv2_video_16[batch]
+                batch_iv2_8 = iv2_video_8[batch]
                 if category == "multi":
                     set_log_probs, _, _, _ = model.forward_multi_distribution(
                         video[batch],
                         text[batch],
                         training_modality_mask,
                         vjepa_video=batch_vjepa,
+                        iv2_video_16=batch_iv2_16,
+                        iv2_video_8=batch_iv2_8,
                         multi_text=multi_text[batch],
                     )
                     expected = torch.from_numpy(
@@ -3154,6 +3218,8 @@ def _fit_shared_categories(
                             text[batch],
                             training_modality_mask,
                             vjepa_video=batch_vjepa,
+                            iv2_video_16=batch_iv2_16,
+                            iv2_video_8=batch_iv2_8,
                             multi_text=multi_text[batch],
                         )
                         loss = rdrop_loss(
@@ -3171,6 +3237,8 @@ def _fit_shared_categories(
                         text[batch],
                         training_modality_mask,
                         vjepa_video=batch_vjepa,
+                        iv2_video_16=batch_iv2_16,
+                        iv2_video_8=batch_iv2_8,
                         return_diagnostics=True,
                     )
                     if sequence_decoder == "ctc":
@@ -3206,6 +3274,8 @@ def _fit_shared_categories(
                             text[batch],
                             training_modality_mask,
                             vjepa_video=batch_vjepa,
+                            iv2_video_16=batch_iv2_16,
+                            iv2_video_8=batch_iv2_8,
                             category="emotion",
                         )
                         logits = model.classification_scorers[category](emotion_query).squeeze(-1)
@@ -3216,6 +3286,8 @@ def _fit_shared_categories(
                             text[batch],
                             training_modality_mask,
                             vjepa_video=batch_vjepa,
+                            iv2_video_16=batch_iv2_16,
+                            iv2_video_8=batch_iv2_8,
                         )
                     loss = torch.nn.functional.cross_entropy(
                         logits.masked_fill(~option_mask[batch], float("-inf")),
@@ -3245,6 +3317,8 @@ def _fit_shared_categories(
                             text[batch],
                             training_modality_mask,
                             vjepa_video=batch_vjepa,
+                            iv2_video_16=batch_iv2_16,
+                            iv2_video_8=batch_iv2_8,
                         )
                         loss = rdrop_loss(
                             torch.log_softmax(
@@ -3300,6 +3374,8 @@ def _fit_shared_categories(
             hyperparameters,
             batch_size=batch_size,
             vjepa_video=vjepa_video,
+            iv2_video_16=iv2_video_16,
+            iv2_video_8=iv2_video_8,
         )
         if "sequence" in report and sequence_decoder == "ctc":
             report["sequence"].update(
@@ -3312,6 +3388,7 @@ def _fit_shared_categories(
             train_eval_report = _shared_validation_report(
                 model, features, ~validation, video, text, modality_mask, option_mask,
                 targets, hyperparameters, batch_size=batch_size, vjepa_video=vjepa_video,
+                iv2_video_16=iv2_video_16, iv2_video_8=iv2_video_8,
             )
             if "sequence" in train_eval_report and sequence_decoder == "ctc":
                 train_eval_report["sequence"].update(
@@ -3617,6 +3694,10 @@ def _write_prediction_diagnostics(
         if features.vjepa_video is not None
         else None
     )
+    if features.iv2_video_16 is None or features.iv2_video_8 is None:
+        raise ValueError("Prediction diagnostics require 16- and 8-window IV2 features")
+    iv2_video_16 = _normalized_feature_tensor(features.iv2_video_16, device=device)
+    iv2_video_8 = _normalized_feature_tensor(features.iv2_video_8, device=device)
     metadata = {
         "format": "cuhkx-stage2-predictions-v1",
         "checkpoint": str(output),
@@ -3654,16 +3735,22 @@ def _write_prediction_diagnostics(
                         def predict(method, multi_text=None):
                             if multi_text is not None:
                                 return _batched_forward(
-                                    lambda v, t, m, j, mt: method(
+                                    lambda v, t, m, j, r16, r8, mt: method(
                                         v, t, m, vjepa_video=j, multi_text=mt,
+                                        iv2_video_16=r16, iv2_video_8=r8,
                                     ),
                                     16, video[indices], text[indices], modality_mask[indices],
-                                    vjepa_video[indices], multi_text,
+                                    vjepa_video[indices], iv2_video_16[indices],
+                                    iv2_video_8[indices], multi_text,
                                 )
                             return _batched_forward(
-                                lambda v, t, m, j: method(v, t, m, vjepa_video=j),
+                                lambda v, t, m, j, r16, r8: method(
+                                    v, t, m, vjepa_video=j,
+                                    iv2_video_16=r16, iv2_video_8=r8,
+                                ),
                                 16, video[indices], text[indices], modality_mask[indices],
-                                vjepa_video[indices],
+                                vjepa_video[indices], iv2_video_16[indices],
+                                iv2_video_8[indices],
                             )
 
                         if category == "multi":
@@ -3936,6 +4023,8 @@ def train_heads(
         "imu_contract": features.imu_contract,
         "skeleton_encoder": features.skeleton_encoder,
         "skeleton_contract": features.skeleton_contract,
+        "iv2_resolution_contract": features.iv2_resolution_contract,
+        "text_prompt_version": features.text_prompt_version,
         "default_windows": int(features.default_windows),
         "temporal_windows": int(features.temporal_windows),
         "seed": int(seed),
@@ -4121,9 +4210,8 @@ def _load_saved_shared_head(saved: dict[str, Any]) -> SharedCategoryMISTHead:
         raise ValueError("Checkpoint does not contain the shared category MIST model")
     if saved.get("architecture", {}).get("architecture_version") != HEAD_FORMAT_VERSION:
         raise ValueError(
-            "Incompatible shared head: Format-31 shared retrieval/cardinality "
-            "architecture required; "
-            "Format-30 checkpoints must use their original source"
+            "Incompatible shared head: Format-32 multi-resolution retrieval "
+            "architecture required; older checkpoints must use their original source"
         )
     if saved["architecture"].get("multi_formulation") != "joint_15_set_v1":
         raise ValueError("Old Multi checkpoint: use its original source; joint_15_set_v1 required")
@@ -4147,6 +4235,8 @@ def _apply_saved_shared_classification(
     model: SharedCategoryMISTHead,
     *,
     vjepa_video: np.ndarray | None = None,
+    iv2_video_16: np.ndarray | None = None,
+    iv2_video_8: np.ndarray | None = None,
 ) -> np.ndarray:
     with torch.inference_mode():
         logits = model.forward_classification(
@@ -4159,6 +4249,14 @@ def _apply_saved_shared_classification(
                 if vjepa_video is not None
                 else None
             ),
+            iv2_video_16=(
+                torch.from_numpy(iv2_video_16[None]).float()
+                if iv2_video_16 is not None else None
+            ),
+            iv2_video_8=(
+                torch.from_numpy(iv2_video_8[None]).float()
+                if iv2_video_8 is not None else None
+            ),
         )
     return logits[0].cpu().numpy()
 
@@ -4170,6 +4268,8 @@ def _apply_saved_shared_multi(
     model: SharedCategoryMISTHead,
     *,
     vjepa_video: np.ndarray | None = None,
+    iv2_video_16: np.ndarray | None = None,
+    iv2_video_8: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     if model.config.get("multi_probability_fusion", "none") != "none":
         raise ValueError("Use _apply_saved_shared_multi_distribution with the 15 Combination queries")
@@ -4183,6 +4283,14 @@ def _apply_saved_shared_multi(
                 if vjepa_video is not None
                 else None
             ),
+            iv2_video_16=(
+                torch.from_numpy(iv2_video_16[None]).float()
+                if iv2_video_16 is not None else None
+            ),
+            iv2_video_8=(
+                torch.from_numpy(iv2_video_8[None]).float()
+                if iv2_video_8 is not None else None
+            ),
         )
     option_t, count_t = temperature_pair(model.multi_calibration)
     return option_logits[0].cpu().numpy() / option_t, cardinality_logits[0].cpu().numpy() / count_t
@@ -4190,6 +4298,7 @@ def _apply_saved_shared_multi(
 
 def _apply_saved_shared_multi_distribution(
     video, text, modality_mask, model, *, multi_text=None, vjepa_video=None,
+    iv2_video_16=None, iv2_video_8=None,
 ):
     """Final set log probabilities for one row, including the saved fusion mode."""
     device = next(model.parameters()).device
@@ -4200,6 +4309,7 @@ def _apply_saved_shared_multi_distribution(
             tensor(video), tensor(text),
             torch.as_tensor(modality_mask[None], dtype=torch.bool, device=device),
             multi_text=tensor(multi_text), vjepa_video=tensor(vjepa_video),
+            iv2_video_16=tensor(iv2_video_16), iv2_video_8=tensor(iv2_video_8),
         )
     return log_p[0].cpu().numpy()
 
@@ -4211,6 +4321,8 @@ def _apply_saved_shared_sequence(
     model: SharedCategoryMISTHead,
     *,
     vjepa_video: np.ndarray | None = None,
+    iv2_video_16: np.ndarray | None = None,
+    iv2_video_8: np.ndarray | None = None,
 ) -> np.ndarray:
     with torch.inference_mode():
         window_scores = model.forward_sequence(
@@ -4221,6 +4333,14 @@ def _apply_saved_shared_sequence(
                 torch.from_numpy(vjepa_video[None]).float()
                 if vjepa_video is not None
                 else None
+            ),
+            iv2_video_16=(
+                torch.from_numpy(iv2_video_16[None]).float()
+                if iv2_video_16 is not None else None
+            ),
+            iv2_video_8=(
+                torch.from_numpy(iv2_video_8[None]).float()
+                if iv2_video_8 is not None else None
             ),
         )
     return window_scores[0].cpu().numpy()
@@ -4298,6 +4418,12 @@ def build_predictions(
         raise ValueError("Stage 2 head and default feature windows do not match")
     if int(checkpoint["temporal_windows"]) != features.temporal_windows:
         raise ValueError("Stage 2 head and temporal feature windows do not match")
+    if features.iv2_video_16 is None or features.iv2_video_8 is None:
+        raise ValueError("Format-32 inference requires 16- and 8-window IV2 features")
+    if checkpoint.get("iv2_resolution_contract", "") != features.iv2_resolution_contract:
+        raise ValueError("Head and multi-resolution IV2 preprocessing contracts do not match")
+    if checkpoint.get("text_prompt_version", "") != features.text_prompt_version:
+        raise ValueError("Head and query-embedding prompt versions do not match")
 
     head_sets = checkpoint.get("fold_heads", [checkpoint["heads"]])
     if not head_sets:
@@ -4329,6 +4455,8 @@ def build_predictions(
             if features.vjepa_video is not None
             else None
         )
+        iv2_windows_16 = normalize_features(features.iv2_video_16[index])
+        iv2_windows_8 = normalize_features(features.iv2_video_8[index])
         saved_heads = [heads["shared"] for heads in head_sets]
         saved = saved_heads[0]
 
@@ -4346,6 +4474,8 @@ def build_predictions(
                         shared_models[fold],
                         multi_text=normalize_features(features.multi_text[index]),
                         vjepa_video=vjepa_windows,
+                        iv2_video_16=iv2_windows_16,
+                        iv2_video_8=iv2_windows_8,
                     ))
                 predictions[str(qa_id)] = _decode_multi_combination(
                     _mean_score_probabilities(fold_set_scores)
@@ -4376,6 +4506,8 @@ def build_predictions(
                         modality_mask,
                         shared_models[fold],
                         vjepa_video=vjepa_windows,
+                        iv2_video_16=iv2_windows_16,
+                        iv2_video_8=iv2_windows_8,
                     )
                     if shared_models[fold].sequence_decoder == "ctc":
                         candidate_score_rows.append(sequence_ctc_permutation_scores(
@@ -4430,6 +4562,8 @@ def build_predictions(
                         modality_mask,
                         shared_models[fold],
                         vjepa_video=vjepa_windows,
+                        iv2_video_16=iv2_windows_16,
+                        iv2_video_8=iv2_windows_8,
                     )
                     for fold, fold_saved in enumerate(saved_heads)
                 ]

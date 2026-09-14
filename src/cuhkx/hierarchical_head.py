@@ -1,4 +1,4 @@
-"""Native-rate ten-stream retrieval, four visual pairs, then six-way fusion."""
+"""Multi-resolution 18-stream retrieval followed by hierarchical fusion."""
 
 from __future__ import annotations
 
@@ -53,8 +53,10 @@ class EvidenceFusion(nn.Module):
 
 
 class HierarchicalDecoderBlock(nn.Module):
-    # Ten retrieval calls remain independent; only the backbone-specific rule is shared.
-    STREAM_ATTENTION_GROUPS = (0, 0, 0, 0, 1, 1, 1, 1, 2, 3)
+    # IV2 64/16/8 share one attention module, as do the four V-JEPA streams.
+    # IMU and skeleton retain their own modules.  There are 18 calls but only
+    # four trainable cross-attention parameter sets per decoder block.
+    STREAM_ATTENTION_GROUPS = (0,) * 12 + (1,) * 4 + (2, 3)
 
     def __init__(self, hidden, heads, dropout, category_count=0):
         super().__init__()
@@ -63,7 +65,7 @@ class HierarchicalDecoderBlock(nn.Module):
             hidden, heads, dropout=dropout, batch_first=True
         )
         self.query_norm = nn.LayerNorm(hidden)
-        self.memory_norms = nn.ModuleList([nn.LayerNorm(hidden) for _ in range(10)])
+        self.memory_norms = nn.ModuleList([nn.LayerNorm(hidden) for _ in range(18)])
         self.cross_attention = nn.ModuleList(
             [
                 nn.MultiheadAttention(hidden, heads, dropout=dropout, batch_first=True)
@@ -72,6 +74,12 @@ class HierarchicalDecoderBlock(nn.Module):
         )
         self.pair_fusions = nn.ModuleList([EvidenceFusion(hidden, 2) for _ in range(4)])
         self.modality_fusion = EvidenceFusion(hidden, 6)
+        # Keep the parent's RNG stream for every pre-existing parameter so a
+        # seed-matched run isolates the new resolution-fusion parameters.
+        with torch.random.fork_rng(devices=[]):
+            self.resolution_fusions = nn.ModuleList(
+                [EvidenceFusion(hidden, 3) for _ in range(4)]
+            )
         self.ffn_norm = nn.LayerNorm(hidden)
         self.ffn = nn.Sequential(
             nn.Linear(hidden, hidden * 4),
@@ -132,15 +140,28 @@ class HierarchicalDecoderBlock(nn.Module):
             available.append(present)
         availability = torch.stack(available, 1)
         conditioning = q + category[:, None]
+        iv2_evidence, resolution_weights, resolution_valid = [], [], []
+        for i, fusion in enumerate(self.resolution_fusions):
+            resolution_indices = [i, i + 4, i + 8]
+            resolution = torch.stack([retrieved[j] for j in resolution_indices], 2)
+            fused, weights = fusion(
+                conditioning, resolution, availability[:, resolution_indices]
+            )
+            iv2_evidence.append(fused)
+            resolution_weights.append(weights)
+            resolution_valid.append(availability[:, resolution_indices].any(1))
+
         evidence, pair_weights = [], []
         for i, fusion in enumerate(self.pair_fusions):
-            pair = torch.stack([retrieved[i], retrieved[i + 4]], 2)
-            fused, weights = fusion(conditioning, pair, availability[:, [i, i + 4]])
+            pair = torch.stack([iv2_evidence[i], retrieved[i + 12]], 2)
+            valid = torch.stack([resolution_valid[i], availability[:, i + 12]], 1)
+            fused, weights = fusion(conditioning, pair, valid)
             evidence.append(fused)
             pair_weights.append(weights)
-        evidence.extend(retrieved[8:])
+        evidence.extend(retrieved[16:])
         evidence = torch.stack(evidence, 2)
-        six_valid = torch.cat([availability[:, :4] | availability[:, 4:8], availability[:, 8:]], 1)
+        visual_valid = torch.stack(resolution_valid, 1) | availability[:, 12:16]
+        six_valid = torch.cat([visual_valid, availability[:, 16:]], 1)
         update, modality_weights = self.modality_fusion(conditioning, evidence, six_valid)
         query = query + self.dropout(update)
         query = query + self.dropout(self.ffn(self.ffn_norm(query)))
@@ -148,6 +169,7 @@ class HierarchicalDecoderBlock(nn.Module):
             query.reshape(original_shape),
             evidence,
             {
+                "resolution_weights": torch.stack(resolution_weights, 2),
                 "pair_weights": torch.stack(pair_weights, 2),
                 "modality_weights": modality_weights,
             },
@@ -155,7 +177,7 @@ class HierarchicalDecoderBlock(nn.Module):
 
 
 class SharedCategoryMISTHead(nn.Module):
-    """Two decoder layers with ten independent memories and hierarchical fusion."""
+    """Two decoder layers with 18 retrieval calls and hierarchical fusion."""
 
     def __init__(
         self,
@@ -174,21 +196,23 @@ class SharedCategoryMISTHead(nn.Module):
         skeleton_encoder="handcrafted",
         sequence_decoder="ctc",
         sequence_temporal_layers=2,
-        architecture_version=31,
+        architecture_version=32,
         multi_formulation="joint_15_set_v1",
         single_choice_scorer=DELTA_SINGLE_ANSWER_SCORER,
         decoder_adaptation="category_film_adapter_v1",
         emotion_memory_adapter="temporal",
         multi_probability_fusion="combination_03_multi_07_v1",
+        iv2_resolutions=(64, 16, 8),
+        iv2_resolution_fusion="evidence_fusion_v1",
     ):
         super().__init__()
         if single_choice_scorer not in (SINGLE_ANSWER_SCORER, DELTA_SINGLE_ANSWER_SCORER):
             raise ValueError("This head requires one of the supported single-answer scorers")
         from .stage2_head import TRAINABLE_CATEGORIES, DilatedTemporalSequenceEncoder
 
-        if architecture_version != 31:
+        if architecture_version != 32:
             raise ValueError(
-                "This head requires Format-31 shared retrieval and expanded cardinality"
+                "This head requires Format-32 multi-resolution retrieval"
             )
         if (input_dimension, modalities, sensor_modalities) != (512, 6, 2):
             raise ValueError("Hierarchical head requires four visual streams, IMU and skeleton")
@@ -208,6 +232,10 @@ class SharedCategoryMISTHead(nn.Module):
             raise ValueError("Unsupported emotion memory adapter")
         if multi_probability_fusion not in ("none", "combination_03_multi_07_v1"):
             raise ValueError("Unsupported Multi probability fusion")
+        if tuple(iv2_resolutions) != (64, 16, 8):
+            raise ValueError("Format-32 requires IV2 resolutions (64,16,8)")
+        if iv2_resolution_fusion != "evidence_fusion_v1":
+            raise ValueError("Format-32 requires query-conditioned EvidenceFusion")
         self.config = dict(
             input_dimension=input_dimension,
             modalities=modalities,
@@ -228,6 +256,8 @@ class SharedCategoryMISTHead(nn.Module):
             decoder_adaptation=decoder_adaptation,
             emotion_memory_adapter=emotion_memory_adapter,
             multi_probability_fusion=multi_probability_fusion,
+            iv2_resolutions=(64, 16, 8),
+            iv2_resolution_fusion=iv2_resolution_fusion,
         )
         if multi_formulation != "joint_15_set_v1":
             raise ValueError("This branch requires joint_15_set_v1 Multi prediction")
@@ -309,7 +339,7 @@ class SharedCategoryMISTHead(nn.Module):
                     hidden_dimension, emotion_memory_adapter
                 )
 
-    def _streams(self, video, text, modality_mask, vjepa_video):
+    def _streams(self, video, text, modality_mask, vjepa_video, iv2_video_16, iv2_video_8):
         if video.ndim != 4 or video.shape[1:] != (6, 64, 512):
             raise ValueError("Expected [B,6,64,512] native IV2/IMU/skeleton features")
         if vjepa_video is None or vjepa_video.shape != (
@@ -319,17 +349,30 @@ class SharedCategoryMISTHead(nn.Module):
             self.config["vjepa_dimension"],
         ):
             raise ValueError("Expected [B,4,32,D] native V-JEPA features")
+        if iv2_video_16 is None or iv2_video_16.shape != (video.shape[0], 4, 16, 512):
+            raise ValueError("Expected [B,4,16,512] InternVideo2 features")
+        if iv2_video_8 is None or iv2_video_8.shape != (video.shape[0], 4, 8, 512):
+            raise ValueError("Expected [B,4,8,512] InternVideo2 features")
         if modality_mask.shape != video.shape[:2] or not modality_mask.any(1).all():
             raise ValueError("Each example needs an available modality")
         initial = self.embedding_dropout(self.text_projection(text))
-        sources = [video[:, i] for i in range(4)] + [vjepa_video[:, i] for i in range(4)]
+        iv2_sources = [
+            resolution[:, i]
+            for resolution in (video[:, :4], iv2_video_16, iv2_video_8)
+            for i in range(4)
+        ]
+        vjepa_sources = [vjepa_video[:, i] for i in range(4)]
+        sources = iv2_sources + vjepa_sources
         streams = [
-            projection(source)
-            for projection, source in zip(self.stream_projections, sources, strict=True)
+            self.stream_projections[i % 4](source)
+            for i, source in enumerate(iv2_sources)
+        ] + [
+            self.stream_projections[i + 4](source)
+            for i, source in enumerate(vjepa_sources)
         ]
         weights = [
-            ((s.abs().sum(-1) > 0) & modality_mask[:, i % 4, None]).to(video.dtype)
-            for i, s in enumerate(sources)
+            ((source.abs().sum(-1) > 0) & modality_mask[:, i % 4, None]).to(video.dtype)
+            for i, source in enumerate(sources)
         ]
         imu, relevance, _ = self.limu_projection(video[:, 4], initial)
         streams.extend([imu, self.skeleton_projection(video[:, 5])])
@@ -339,9 +382,12 @@ class SharedCategoryMISTHead(nn.Module):
                 (video[:, 5].abs().sum(-1) > 0).to(video.dtype) * modality_mask[:, 5, None],
             ]
         )
+        modality_indices = list(range(4)) * 3 + list(range(4, 10))
         streams = [
             self.embedding_dropout(
-                s + positions(s.shape[1], s.shape[2], s) + self.modality_embedding[i]
+                s
+                + positions(s.shape[1], s.shape[2], s)
+                + self.modality_embedding[modality_indices[i]]
             ).masked_fill(~(weights[i] > 0)[..., None], 0)
             for i, s in enumerate(streams)
         ]
@@ -375,20 +421,26 @@ class SharedCategoryMISTHead(nn.Module):
         modality_mask,
         *,
         vjepa_video=None,
+        iv2_video_16=None,
+        iv2_video_8=None,
         category="single",
         return_weights=False,
     ):
-        initial, streams, weights = self._streams(video, text, modality_mask, vjepa_video)
+        initial, streams, weights = self._streams(
+            video, text, modality_mask, vjepa_video, iv2_video_16, iv2_video_8
+        )
         query, evidence, diagnostics = self._decode(initial, streams, weights, category)
         result = (initial, query, evidence)
         return (*result, diagnostics) if return_weights else result
 
     def forward_classification(
         self, category, video, text, modality_mask, *,
-        vjepa_video=None, return_diagnostics=False,
+        vjepa_video=None, iv2_video_16=None, iv2_video_8=None,
+        return_diagnostics=False,
     ):
         initial, query, _ = self._encode(
-            video, text, modality_mask, vjepa_video=vjepa_video, category=category
+            video, text, modality_mask, vjepa_video=vjepa_video,
+            iv2_video_16=iv2_video_16, iv2_video_8=iv2_video_8, category=category
         )
         diagnostics = {}
         if self.config["single_choice_scorer"] == DELTA_SINGLE_ANSWER_SCORER:
@@ -421,12 +473,16 @@ class SharedCategoryMISTHead(nn.Module):
             return logits, diagnostics
         return logits
 
-    def forward_multi(self, video, text, modality_mask, *, vjepa_video=None):
+    def forward_multi(
+        self, video, text, modality_mask, *, vjepa_video=None,
+        iv2_video_16=None, iv2_video_8=None,
+    ):
         """The original four-query membership/cardinality path."""
         if text.ndim != 3 or text.shape[1:] != (4, 512):
             raise ValueError("Multi membership prediction requires four option queries")
         _, query, _ = self._encode(
-            video, text, modality_mask, vjepa_video=vjepa_video, category="multi"
+            video, text, modality_mask, vjepa_video=vjepa_video,
+            iv2_video_16=iv2_video_16, iv2_video_8=iv2_video_8, category="multi"
         )
         # Independent membership logits; no softmax over answer options.
         option = self.multi_option_scorer(query).squeeze(-1)
@@ -435,6 +491,7 @@ class SharedCategoryMISTHead(nn.Module):
 
     def forward_multi_distribution(
         self, video, text, modality_mask, *, multi_text=None, vjepa_video=None,
+        iv2_video_16=None, iv2_video_8=None,
     ):
         """Return fused log P(set), old option/count logits, and Combination logits.
 
@@ -444,7 +501,10 @@ class SharedCategoryMISTHead(nn.Module):
         from .stage2_head import _multi_set_log_probabilities
         from .multi_calibration import temperature_pair
 
-        option, count = self.forward_multi(video, text, modality_mask, vjepa_video=vjepa_video)
+        option, count = self.forward_multi(
+            video, text, modality_mask, vjepa_video=vjepa_video,
+            iv2_video_16=iv2_video_16, iv2_video_8=iv2_video_8,
+        )
         option_t, count_t = temperature_pair(self.multi_calibration)
         old_log_p = _multi_set_log_probabilities(option / option_t, count / count_t)
         if self.config["multi_probability_fusion"] == "none":
@@ -455,6 +515,7 @@ class SharedCategoryMISTHead(nn.Module):
             raise ValueError("Multi Combination queries are missing/invalid; rebuild the text cache")
         combination = self.forward_classification(
             "combination", video, multi_text, modality_mask, vjepa_video=vjepa_video,
+            iv2_video_16=iv2_video_16, iv2_video_8=iv2_video_8,
         )
         fused = torch.logaddexp(
             combination.log_softmax(-1) + math.log(0.3), old_log_p + math.log(0.7),
@@ -462,11 +523,14 @@ class SharedCategoryMISTHead(nn.Module):
         return fused, option, count, combination
 
     def forward_sequence(
-        self, video, text, modality_mask, *, vjepa_video=None, return_diagnostics=False
+        self, video, text, modality_mask, *, vjepa_video=None,
+        iv2_video_16=None, iv2_video_8=None, return_diagnostics=False
     ):
         if text.shape[1] != 4:
             raise ValueError("Sequence decoding requires four action candidates")
-        initial, streams, weights = self._streams(video, text, modality_mask, vjepa_video)
+        initial, streams, weights = self._streams(
+            video, text, modality_mask, vjepa_video, iv2_video_16, iv2_video_8
+        )
         # Time-conditioned queries retrieve from unchanged native memories.
         query = initial[:, :, None] + positions(64, initial.shape[-1], initial)[None, None]
         timeline, evidence, diagnostics = self._decode(query, streams, weights, "sequence")
