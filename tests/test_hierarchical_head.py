@@ -192,8 +192,16 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
     assert progress[0]["train_eval_report"]
     assert progress[0]["training_statistics"]
     sequence_stats = progress[0]["training_statistics"]["sequence"]
+    assert sequence_stats["weighted_ctc_loss"] == pytest.approx(.25 * sequence_stats["raw_ctc_loss"])
+    assert sequence_stats["weighted_permutation_loss"] == sequence_stats["permutation_loss"]
+    assert sequence_stats["weighted_pairwise_loss"] == pytest.approx(.1 * sequence_stats["pairwise_loss"])
+    assert sequence_stats["sequence_ctc_loss_weight"] == .25
+    assert sequence_stats["sequence_permutation_loss_weight"] == 1.
+    assert sequence_stats["sequence_pairwise_loss_weight"] == .1
+    assert sequence_stats["training_objective"] == head.SEQUENCE_TRAINING_OBJECTIVE
     assert sequence_stats["total_sequence_loss"] == pytest.approx(
-        sequence_stats["ctc_loss"] + 0.1 * sequence_stats["pairwise_loss"], rel=1e-5
+        0.25 * sequence_stats["ctc_loss"] + sequence_stats["permutation_loss"]
+        + 0.1 * sequence_stats["pairwise_loss"], rel=1e-5
     )
     assert progress[0]["sequence_pairwise_loss_weight"] == 0.1
     assert set(report) == set(head.TRAINABLE_CATEGORIES)
@@ -276,6 +284,13 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
             sequence_decoder="ctc",
             resume_state=old_resume,
         )
+    with pytest.raises(ValueError, match="different sequence training objective"):
+        old_objective = deepcopy(all_progress[0])
+        old_objective.pop("sequence_training_objective")
+        head._fit_shared_categories(
+            features, validation, epochs=2, hyperparameters=params,
+            sequence_decoder="ctc", resume_state=old_objective,
+        )
 
 
 def test_pairwise_auxiliary_alone_backpropagates_into_active_sequence_model():
@@ -284,11 +299,12 @@ def test_pairwise_auxiliary_alone_backpropagates_into_active_sequence_model():
     m = model()
     v, t, mask, vj = inputs()
     scores = m.forward_sequence(v, t, mask, vjepa_video=vj)
-    sequence_pairwise_loss(scores, torch.tensor([0, 23])).backward()
+    from cuhkx.sequence_ctc import sequence_ctc_permutation_scores
+    sequence_pairwise_loss(sequence_ctc_permutation_scores(scores), torch.tensor([0, 23])).backward()
     assert m.sequence_alignment_key.weight.grad.abs().sum() > 0
     assert m.query_decoder[0].cross_attention[0].in_proj_weight.grad.abs().sum() > 0
-    for p in m.sequence_blank_scorer.parameters():
-        assert p.grad is None or not p.grad.any()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0
+               for p in m.sequence_blank_scorer.parameters())
 
 
 def test_backbone_sharing_identity_and_independent_projections_blocks():
