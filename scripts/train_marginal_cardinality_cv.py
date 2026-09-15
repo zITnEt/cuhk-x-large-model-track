@@ -33,7 +33,7 @@ EXPERIMENT = "joint-cardinality-marginal03-sequence-ctc025-permutation-caption-v
 TEXT_PROMPT_VERSION = "caption_ensemble_v2"
 PARENT_FEATURE_SHA256 = "1d0045181915c2a2caa4cd4d0fbd54ec9fdfe2524889bf88c0fd27a3247f4bbd"
 WEIGHT = 0.3
-EPOCHS = 200
+EPOCHS = 300
 FOLDS = 5
 
 
@@ -214,8 +214,19 @@ def train(args, features, masks, config, *, require_clean_git=True):
     })
     if os.name == "nt":
         ctypes.windll.kernel32.SetThreadExecutionState(0x80000003)
-    torch.cuda.set_per_process_memory_fraction(0.75)
+    if args.memory_fraction < 1.0:
+        torch.cuda.set_per_process_memory_fraction(args.memory_fraction)
+
+    selected_folds = None
+    if args.folds:
+        selected_folds = [int(x.strip()) for x in args.folds.split(",")]
+        for f in selected_folds:
+            if f not in [1, 2, 3, 4, 5]:
+                raise ValueError("Fold IDs must be 1,2,3,4,5")
+
     for fold, mask in enumerate(masks, 1):
+        if selected_folds is not None and fold not in selected_folds:
+            continue
         root = args.output / f"fold_{fold}"
         root.mkdir(exist_ok=True)
         result_path = root / "result.json"
@@ -294,6 +305,26 @@ def train(args, features, masks, config, *, require_clean_git=True):
         })
         del final, final_heads, checkpoint, heads
         torch.cuda.empty_cache()
+    
+    if selected_folds is not None and len(selected_folds) < FOLDS:
+        atomic_json(args.output / "progress.json", {"status": "partial_complete"})
+        return
+    
+    finalize(args, features, config)
+
+
+
+def finalize(args, features, config):
+    for fold in range(1, FOLDS + 1):
+        root = args.output / f"fold_{fold}"
+        result_path = root / "result.json"
+        best_model_path = root / "best_model.pt"
+        if not result_path.exists() or not best_model_path.exists():
+            raise RuntimeError(f"Fold {fold} is incomplete")
+        result = json.loads(result_path.read_text())
+        if result.get("epochs_completed") != EPOCHS:
+            raise RuntimeError(f"Fold {fold} is incomplete (epochs_completed mismatch)")
+
     destination = args.output / "oof_predictions.jsonl"
     seen = set()
     with destination.with_suffix(".tmp").open("w", encoding="utf-8") as output:
@@ -326,12 +357,17 @@ def main():
     parser.add_argument("--cache-manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--train", action="store_true")
+    parser.add_argument("--folds", type=str, help="Comma separated list of 1-based fold IDs, e.g., 1,2,3")
+    parser.add_argument("--finalize-only", action="store_true")
+    parser.add_argument("--memory-fraction", type=float, default=1.0)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     torch.set_num_threads(4)
     with run_lock(args.output):
         features, masks, config = prepare(args)
-        if args.train:
+        if args.finalize_only:
+            finalize(args, features, config)
+        elif args.train:
             train(args, features, masks, config)
 
 
