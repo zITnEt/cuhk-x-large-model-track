@@ -1,4 +1,4 @@
-"""Fixed Trial-36, five subject folds, 200 epochs, marginal-cardinality lambda 0.3."""
+"""Fixed Trial-36 CV with marginal-cardinality 0.3 and Sequence CTC025 loss."""
 
 # ruff: noqa: E402 -- use this worktree with the shared virtualenv
 from __future__ import annotations
@@ -20,13 +20,18 @@ PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "src"))
 
 import holdout_streaming
-from train_joint_set_cardinality import install_readonly_cache
 
 from cuhkx import stage2_head as stage
 from cuhkx.hierarchical_cv_search import source_hashes, summarize_predictions
 from cuhkx.limu_search import atomic_checkpoint, atomic_json, sha256_file
 
-PARENT_COMMIT = "0820c5d"
+PARENT_BRANCH = "codex/joint-cardinality-marginal03-5fold"
+PARENT_COMMIT = "ae7fec568ae309c5500652ed4caeb9e2266492d1"
+SEQUENCE_LOSS_REFERENCE_BRANCH = "experiment/sequence-ctc025-permutation-category-crossattn"
+SEQUENCE_LOSS_REFERENCE_COMMIT = "af4284b2049fd915a01c73c3d606ed20be88a7a7"
+EXPERIMENT = "joint-cardinality-marginal03-sequence-ctc025-permutation-caption-v2-5fold"
+TEXT_PROMPT_VERSION = "caption_ensemble_v2"
+PARENT_FEATURE_SHA256 = "1d0045181915c2a2caa4cd4d0fbd54ec9fdfe2524889bf88c0fd27a3247f4bbd"
 WEIGHT = 0.3
 EPOCHS = 200
 FOLDS = 5
@@ -34,6 +39,33 @@ FOLDS = 5
 
 def git(*args):
     return subprocess.check_output(["git", *args], cwd=PROJECT, text=True).strip()
+
+
+def install_caption_v2_cache(output, parent_cache, feature_hash):
+    """Reuse parent media banks but materialize caption-v2 text from the new archive."""
+    extract_raw_array = holdout_streaming.raw_array
+    build_normalized_bank = holdout_streaming.normalized_bank
+
+    def raw_array(archive, name, destination):
+        if name == "text":
+            return extract_raw_array(archive, name, destination)
+        source = parent_cache / f"raw-{name}.npy"
+        with archive.open(name + ".npy") as stream:
+            version = np.lib.format.read_magic(stream)
+            shape, _, _ = np.lib.format._read_array_header(stream, version)
+        array = np.load(source, mmap_mode="c", allow_pickle=False).view(
+            holdout_streaming.MappedArray
+        )
+        if array.shape != shape or array.dtype != np.float32:
+            raise ValueError(f"Parent cache shape/dtype mismatch for {name}")
+        return array
+
+    def normalized_bank(values, device, imu_encoder, original, cache):
+        return build_normalized_bank(values, device, imu_encoder, original, cache)
+
+    holdout_streaming.raw_array = raw_array
+    holdout_streaming.normalized_bank = normalized_bank
+    holdout_streaming.install_streaming(output, {"features_sha256": feature_hash})
 
 
 @contextmanager
@@ -81,45 +113,76 @@ def fold_records(features):
 
 def prepare(args):
     campaign = json.loads((args.campaign / "manifest.json").read_text())
+    if campaign["features_sha256"] != PARENT_FEATURE_SHA256:
+        raise ValueError("Campaign is not the verified parent Trial-36 feature source")
     trial = next(t for t in campaign["trials"] if t["id"] == 36)
-    print("Verifying original features and reusable read-only cache...", flush=True)
+    print("Verifying caption-v2 features and reusable parent media cache...", flush=True)
     feature_hash = sha256_file(args.features)
-    if feature_hash != campaign["features_sha256"]:
-        raise ValueError("Features differ from the parent Trial-36 archive")
+    with np.load(args.features, allow_pickle=False) as archive:
+        required = {
+            "text_prompt_version": TEXT_PROMPT_VERSION,
+            "text_token_policy": "complete_to_position_limit",
+            "text_source_archive_sha256": campaign["features_sha256"],
+        }
+        text_provenance = {
+            key: str(archive[key].item()) if key in archive else None for key in required
+        }
+    if text_provenance != required:
+        raise ValueError(
+            "Features must be caption_ensemble_v2 text over the exact parent Trial-36 archive"
+        )
     transfer = json.loads(args.cache_manifest.read_text())["files"]
-    cache = args.campaign / "streaming_cache" / feature_hash
+    cache = args.campaign / "streaming_cache" / campaign["features_sha256"]
     hashes = {}
-    for path in sorted(cache.glob("*.npy")):
+    for path in sorted(cache.glob("raw-*.npy")) if cache.is_dir() else ():
         key = (
             "project/artifacts/models/format31_holdout_20260907/streaming_cache/"
-            + feature_hash + "/" + path.name
+            + campaign["features_sha256"] + "/" + path.name
         )
         digest = sha256_file(path)
         if transfer.get(key) != digest:
             raise ValueError(f"Cached feature checksum mismatch: {path.name}")
         hashes[path.name] = digest
-    if len(hashes) != 8:
-        raise ValueError("Expected the parent's five raw and three normalized banks")
     args.output.mkdir(parents=True, exist_ok=True)
-    install_readonly_cache(args.output, args.campaign, campaign)
+    if len(hashes) == 5:
+        cache_strategy = "verified_parent_media_banks_plus_caption_v2_text"
+        install_caption_v2_cache(args.output, cache, feature_hash)
+    else:
+        cache_strategy = "rebuild_streaming_banks_from_crc_preserved_caption_v2_archive"
+        holdout_streaming.install_streaming(args.output, {"features_sha256": feature_hash})
     features = stage.FeatureSet.load(args.features)
     if len(features.qa_ids) != 4087:
         raise ValueError("Expected all 4,087 training questions")
     masks, folds = fold_records(features)
-    hp = {**trial["hyperparameters"], "multi_marginal_cardinality_weight": WEIGHT}
+    hp = {
+        **trial["hyperparameters"],
+        "multi_marginal_cardinality_weight": WEIGHT,
+        "sequence_ctc_loss_weight": stage.SEQUENCE_CTC_LOSS_WEIGHT,
+        "sequence_permutation_loss_weight": stage.SEQUENCE_PERMUTATION_LOSS_WEIGHT,
+    }
     config = {
-        "experiment": "joint-cardinality-marginal03-5fold",
-        "parent_branch": "experiment/joint-set-cardinality",
-        "parent_commit": git("rev-parse", PARENT_COMMIT),
+        "experiment": EXPERIMENT,
+        "parent_branch": PARENT_BRANCH,
+        "parent_commit": PARENT_COMMIT,
+        "sequence_loss_reference_branch": SEQUENCE_LOSS_REFERENCE_BRANCH,
+        "sequence_loss_reference_commit": SEQUENCE_LOSS_REFERENCE_COMMIT,
         "implementation_commit": git("rev-parse", "HEAD"),
         "hyperparameters": hp, "parent_trial": trial,
         "multi_objective": "set_nll + 0.3 * final_joint_marginal_cardinality_nll",
+        "sequence_objective": stage.SEQUENCE_OBJECTIVE,
+        "sequence_ctc_loss_weight": stage.SEQUENCE_CTC_LOSS_WEIGHT,
+        "sequence_permutation_loss_weight": stage.SEQUENCE_PERMUTATION_LOSS_WEIGHT,
+        "sequence_pairwise_loss_weight": hp["sequence_pairwise_loss_weight"],
         "epochs_per_fold": EPOCHS, "folds": folds, "batch_size": 16,
         "initialization": "fresh_seed_42_plus_zero_based_fold",
         "sequence_decoder": "ctc", "hyperparameter_search": False,
         "optimizer": "AdamW", "scheduler": None, "gradient_clip_max_norm": 1.0,
         "precision": "float32", "features_sha256": feature_hash,
-        "cache_sha256": hashes, "source_sha256": source_hashes(),
+        "text_prompt_version": TEXT_PROMPT_VERSION,
+        "text_feature_provenance": text_provenance,
+        "cache_strategy": cache_strategy,
+        "parent_cache_sha256": hashes,
+        "source_sha256": source_hashes(),
         "runner_sha256": sha256_file(Path(__file__)),
         "streaming_sha256": sha256_file(Path(holdout_streaming.__file__)),
         "cache_adapter_sha256": sha256_file(PROJECT / "scripts/train_joint_set_cardinality.py"),
@@ -186,6 +249,8 @@ def train(args, features, masks, config, *, require_clean_git=True):
                 "epochs_trained", "best_epoch", "best_score", "validation_score",
                 "validation_report", "train_eval_report", "training_statistics",
                 "epoch_seconds", "learning_rates", "multi_marginal_cardinality_weight",
+                "sequence_objective", "sequence_ctc_loss_weight",
+                "sequence_permutation_loss_weight", "sequence_pairwise_loss_weight",
             )}
             with history.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(record) + "\n")
@@ -196,6 +261,7 @@ def train(args, features, masks, config, *, require_clean_git=True):
                 "fold": fold, "epoch": progress["epochs_trained"],
                 "validation": progress["validation_score"],
                 "multi": progress["training_statistics"]["multi"],
+                "sequence": progress["training_statistics"]["sequence"],
             }), flush=True)
 
         heads, report = stage._fit_shared_categories(

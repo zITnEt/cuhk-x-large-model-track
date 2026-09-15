@@ -187,6 +187,22 @@ def sequence_permutation_candidates(row: Any) -> tuple[tuple[str, ...], tuple[st
     return SEQUENCE_PERMUTATION_LABELS, texts
 
 
+def tokenize_complete_prompts(tokenizer: Any, prompts: Sequence[str], *,
+                              minimum_length: int, position_limit: int) -> Any:
+    """Pad complete captions; never silently drop candidate text."""
+    lengths = [len(ids) for ids in tokenizer(list(prompts), truncation=False)["input_ids"]]
+    needed = max(lengths, default=0)
+    if needed > position_limit:
+        raise ValueError(
+            f"Text prompt requires {needed} tokens, exceeding the encoder's "
+            f"{position_limit}-token position limit; shorten the candidate explicitly"
+        )
+    return tokenizer(
+        list(prompts), padding="max_length", truncation=False,
+        max_length=max(min(minimum_length, position_limit), needed), return_tensors="pt",
+    )
+
+
 def option_prompts(
     category: str,
     option: object,
@@ -678,12 +694,11 @@ class Stage2Backend:
         if not prompts:
             raise ValueError("At least one text prompt is required")
         with torch.inference_mode():
-            encoded = self.tokenizer(
-                list(prompts),
-                padding="max_length",
-                truncation=True,
-                max_length=self.model.config.max_txt_l,
-                return_tensors="pt",
+            encoded = tokenize_complete_prompts(
+                self.tokenizer,
+                prompts,
+                minimum_length=self.model.config.max_txt_l,
+                position_limit=self.model.get_text_encoder().config.max_position_embeddings,
             ).to(self.device)
             output = self.model.get_text_encoder()(
                 encoded.input_ids,

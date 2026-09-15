@@ -16,7 +16,7 @@ from cuhkx.limu_features import (
     _scaled_auxiliary,
     prepare_windows,
 )
-from cuhkx.sequence_ctc import sequence_ctc_loss
+from cuhkx.sequence_ctc import sequence_ctc_loss, sequence_ctc_permutation_scores
 from cuhkx.stage2_head import _load_saved_shared_head
 
 
@@ -205,9 +205,17 @@ def test_training_and_prediction_export_for_all_categories(tmp_path, monkeypatch
     assert saved["shared"]["multi_marginal_cardinality_weight"] == marginal_weight
     sequence_stats = progress[0]["training_statistics"]["sequence"]
     assert sequence_stats["total_sequence_loss"] == pytest.approx(
-        sequence_stats["ctc_loss"] + 0.1 * sequence_stats["pairwise_loss"], rel=1e-5
+        0.25 * sequence_stats["ctc_loss"]
+        + sequence_stats["permutation_loss"]
+        + 0.1 * sequence_stats["pairwise_loss"], rel=1e-5
     )
+    assert sequence_stats["sequence_ctc_loss_weight"] == 0.25
+    assert sequence_stats["sequence_permutation_loss_weight"] == 1.0
+    assert sequence_stats["sequence_pairwise_loss_weight"] == 0.1
+    assert sequence_stats["sequence_examples"] == sequence_stats["rows"]
     assert progress[0]["sequence_pairwise_loss_weight"] == 0.1
+    assert progress[0]["sequence_ctc_loss_weight"] == 0.25
+    assert progress[0]["sequence_permutation_loss_weight"] == 1.0
     assert set(report) == set(head.TRAINABLE_CATEGORIES)
     head._write_prediction_diagnostics(
         features, (validation,), [saved], params, tmp_path / "smoke.pt"
@@ -297,11 +305,11 @@ def test_pairwise_auxiliary_alone_backpropagates_into_active_sequence_model():
     m = model()
     v, t, mask, vj = inputs()
     scores = m.forward_sequence(v, t, mask, vjepa_video=vj)
-    sequence_pairwise_loss(scores, torch.tensor([0, 23])).backward()
+    permutation_scores = sequence_ctc_permutation_scores(scores)
+    sequence_pairwise_loss(permutation_scores, torch.tensor([0, 23])).backward()
     assert m.sequence_alignment_key.weight.grad.abs().sum() > 0
     assert m.query_decoder[0].cross_attention[0].in_proj_weight.grad.abs().sum() > 0
-    for p in m.sequence_blank_scorer.parameters():
-        assert p.grad is None or not p.grad.any()
+    assert sum(p.grad.abs().sum() for p in m.sequence_blank_scorer.parameters()) > 0
 
 
 def test_backbone_sharing_identity_and_independent_projections_blocks():

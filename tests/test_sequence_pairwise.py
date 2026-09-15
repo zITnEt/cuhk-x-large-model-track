@@ -1,66 +1,89 @@
-import pytest
 import torch
+import torch.nn.functional as F
 
 from cuhkx.sequence_ctc import sequence_ctc_loss, sequence_ctc_permutation_scores
 from cuhkx.stage2 import SEQUENCE_PERMUTATIONS
-from cuhkx.stage2_head import sequence_pairwise_loss
+from cuhkx.stage2_head import (
+    SEQUENCE_PAIRWISE_TARGETS,
+    compute_sequence_loss,
+    sequence_pairwise_loss,
+)
 
 
-def ordered_logits():
-    time = torch.arange(64).float()[None, :, None]
-    centers = torch.tensor([8.0, 24.0, 40.0, 56.0])[None, None]
-    actions = -(time - centers).square() / 4
-    return torch.cat([actions, torch.zeros(1, 64, 1)], -1)
+def _finite_nonzero_gradient(loss, values):
+    gradient = torch.autograd.grad(loss, values)[0]
+    assert torch.isfinite(gradient).all()
+    assert gradient.abs().sum() > 0
 
 
-def test_order_loss_low_for_correct_high_for_reverse_and_gradient():
-    scores = ordered_logits().requires_grad_()
-    target = torch.tensor([0])
-    loss = sequence_pairwise_loss(scores, target)
-    reverse = sequence_pairwise_loss(scores.flip(1), target)
-    assert torch.isfinite(loss) and torch.isfinite(reverse)
-    assert loss < 1e-5 and reverse > 10
-    reverse.backward()
-    assert scores.grad[..., :4].abs().sum() > 0
-    assert not scores.grad[..., 4].any()
-
-
-def test_candidate_permutation_preserves_loss_for_all_24_orders():
-    torch.manual_seed(6)
-    scores = torch.randn(24, 64, 5, requires_grad=True)
-    targets = torch.arange(24)
-    permutation = [2, 0, 3, 1]
-    relabeled = torch.tensor(
-        [
-            SEQUENCE_PERMUTATIONS.index(tuple(permutation.index(c) for c in order))
-            for order in SEQUENCE_PERMUTATIONS
-        ]
+def test_sequence_loss_exact_coefficients():
+    result = compute_sequence_loss(
+        torch.tensor(10.0), torch.tensor(5.0), torch.tensor(2.0), 0.1
     )
-    shuffled = scores[..., permutation + [4]]
-    torch.testing.assert_close(
-        sequence_pairwise_loss(scores, targets), sequence_pairwise_loss(shuffled, relabeled)
+    torch.testing.assert_close(result, torch.tensor(7.7), atol=0, rtol=0)
+
+
+def test_permutation_ce_shape_finite_and_reaches_window_scores():
+    torch.manual_seed(3)
+    window_scores = torch.randn(2, 12, 5, requires_grad=True)
+    permutation_scores = sequence_ctc_permutation_scores(window_scores)
+    assert permutation_scores.shape == (2, 24)
+    loss = F.cross_entropy(permutation_scores, torch.tensor([0, 17]))
+    assert torch.isfinite(loss)
+    _finite_nonzero_gradient(loss, window_scores)
+
+
+def test_almost_one_hot_distribution_reproduces_canonical_pair_relations():
+    pair_matrix = torch.as_tensor(SEQUENCE_PAIRWISE_TARGETS)
+    for target in range(len(SEQUENCE_PERMUTATIONS)):
+        scores = torch.full((1, 24), -100.0)
+        scores[0, target] = 100.0
+        pair_probabilities = torch.softmax(scores, dim=1) @ pair_matrix
+        torch.testing.assert_close(pair_probabilities[0], pair_matrix[target])
+
+
+def test_ctc_permutation_pairwise_and_combined_gradients_are_finite_nonzero():
+    targets = torch.tensor([2, 19])
+
+    torch.manual_seed(11)
+    ctc_windows = torch.randn(2, 14, 5, requires_grad=True)
+    ctc = sequence_ctc_loss(ctc_windows, targets)
+    assert torch.isfinite(ctc)
+    _finite_nonzero_gradient(ctc, ctc_windows)
+
+    torch.manual_seed(12)
+    permutation_windows = torch.randn(2, 14, 5, requires_grad=True)
+    permutation = F.cross_entropy(
+        sequence_ctc_permutation_scores(permutation_windows), targets
     )
+    assert torch.isfinite(permutation)
+    _finite_nonzero_gradient(permutation, permutation_windows)
 
-
-def test_blank_ignored_and_weight_zero_leaves_ctc_objective_and_gradients_unchanged():
-    torch.manual_seed(4)
-    scores = torch.randn(2, 64, 5, requires_grad=True)
-    targets = torch.tensor([0, 23])
-    changed = scores.detach().clone()
-    changed[..., 4] = 10000
-    torch.testing.assert_close(
-        sequence_pairwise_loss(scores, targets), sequence_pairwise_loss(changed, targets)
+    torch.manual_seed(13)
+    pairwise_windows = torch.randn(2, 14, 5, requires_grad=True)
+    pairwise = sequence_pairwise_loss(
+        sequence_ctc_permutation_scores(pairwise_windows), targets
     )
-    primary = sequence_ctc_loss(scores, targets)
-    total = primary + 0.0 * sequence_pairwise_loss(scores, targets)
-    torch.testing.assert_close(total, primary, atol=0, rtol=0)
-    g0 = torch.autograd.grad(primary, scores, retain_graph=True)[0]
-    g1 = torch.autograd.grad(total, scores)[0]
-    torch.testing.assert_close(g0, g1, atol=0, rtol=0)
-    assert sequence_ctc_permutation_scores(scores).shape == (2, 24)
+    assert torch.isfinite(pairwise)
+    _finite_nonzero_gradient(pairwise, pairwise_windows)
+
+    torch.manual_seed(14)
+    combined_windows = torch.randn(2, 14, 5, requires_grad=True)
+    permutation_scores = sequence_ctc_permutation_scores(combined_windows)
+    combined = compute_sequence_loss(
+        sequence_ctc_loss(combined_windows, targets),
+        F.cross_entropy(permutation_scores, targets),
+        sequence_pairwise_loss(permutation_scores, targets),
+        0.1,
+    )
+    assert torch.isfinite(combined)
+    _finite_nonzero_gradient(combined, combined_windows)
 
 
-@pytest.mark.parametrize("value", [0.0, -1.0, float("nan"), float("inf")])
-def test_invalid_temperature_rejected(value):
-    with pytest.raises(ValueError, match="temperatures"):
-        sequence_pairwise_loss(ordered_logits(), torch.tensor([0]), temperature=value)
+def test_pairwise_requires_canonical_24_way_scores():
+    try:
+        sequence_pairwise_loss(torch.randn(2, 23), torch.tensor([0, 1]))
+    except ValueError as error:
+        assert "[B, 24]" in str(error)
+    else:
+        raise AssertionError("Expected noncanonical permutation scores to be rejected")

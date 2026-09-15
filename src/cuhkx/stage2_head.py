@@ -160,6 +160,9 @@ SEQUENCE_DROP_PERCENTILE = 30.0
 SEQUENCE_CLUSTER_TEMPERATURE = 0.1
 SEQUENCE_PAIRWISE_TEMPERATURE = 1.0
 DEFAULT_SEQUENCE_PAIRWISE_LOSS_WEIGHT = 0.1
+SEQUENCE_OBJECTIVE = "ctc025_plus_permutation_ce_plus_marginalized_pairwise_bce"
+SEQUENCE_CTC_LOSS_WEIGHT = 0.25
+SEQUENCE_PERMUTATION_LOSS_WEIGHT = 1.0
 TRAINABLE_CATEGORIES = (
     "single",
     "multi",
@@ -2197,67 +2200,43 @@ def _numpy_drop_dtw_permutation_scores(
 
 
 def sequence_pairwise_loss(
-    window_scores: torch.Tensor,
+    permutation_scores: torch.Tensor,
     target_indices: torch.Tensor,
-    *,
-    temperature: float = SEQUENCE_PAIRWISE_TEMPERATURE,
-    pairwise_temperature: float = SEQUENCE_PAIRWISE_TEMPERATURE,
 ) -> torch.Tensor:
-    """Training-only order BCE from expected action times; the CTC blank is ignored.
-
-    Times use native window indices (0..T-1), matching the existing pairwise utility.
-    A positive right-minus-left logit means that left occurs before right.
-    """
-    if (window_scores.ndim != 3 or window_scores.shape[-1] != 5
-            or window_scores.shape[0] == 0 or window_scores.shape[1] < 4):
-        raise ValueError("Pairwise sequence loss expects nonempty [B,T,5], T >= 4")
-    if (not np.isfinite(temperature) or temperature <= 0
-            or not np.isfinite(pairwise_temperature) or pairwise_temperature <= 0):
-        raise ValueError("Pairwise temperatures must be finite and positive")
-    if (target_indices.shape != (window_scores.shape[0],) or target_indices.dtype != torch.long
+    """Training-only order BCE from exact marginalized permutation scores."""
+    if permutation_scores.ndim != 2 or permutation_scores.shape[-1] != 24:
+        raise ValueError("Pairwise sequence loss expects [B, 24] permutation scores")
+    if (target_indices.shape != (permutation_scores.shape[0],) or target_indices.dtype != torch.long
             or ((target_indices < 0) | (target_indices >= len(SEQUENCE_PAIRWISE_TARGETS))).any()):
         raise ValueError("Pairwise targets must be int64 permutation indices [B] in 0..23")
-    actions = window_scores[..., :4]
-    if not torch.isfinite(actions).all():
-        raise ValueError("Pairwise action logits must be finite")
-    timestamps = torch.arange(actions.shape[1], device=actions.device, dtype=actions.dtype)
-    expected_times = (torch.softmax(actions / temperature, dim=1)
-                      * timestamps[None, :, None]).sum(dim=1)
-    logits = torch.stack([
-        (expected_times[:, right] - expected_times[:, left]) / pairwise_temperature
-        for left, right in SEQUENCE_OPTION_PAIRS
-    ], dim=1)
-    targets = torch.as_tensor(SEQUENCE_PAIRWISE_TARGETS, device=actions.device,
-                              dtype=actions.dtype)[target_indices.to(actions.device)]
-    return torch.nn.functional.binary_cross_entropy_with_logits(logits, targets)
+
+    pair_matrix = torch.as_tensor(
+        SEQUENCE_PAIRWISE_TARGETS,
+        device=permutation_scores.device,
+        dtype=permutation_scores.dtype,
+    )
+    order_probabilities = torch.softmax(permutation_scores, dim=1)
+    pair_probabilities = order_probabilities @ pair_matrix
+    pair_targets = pair_matrix[target_indices.to(permutation_scores.device)]
+    eps = 1e-6
+    return torch.nn.functional.binary_cross_entropy(
+        pair_probabilities.clamp(eps, 1.0 - eps),
+        pair_targets,
+    )
 
 
 def _sequence_pairwise_accuracy(
-    window_logits: torch.Tensor,
+    permutation_scores: torch.Tensor,
     target_indices: torch.Tensor,
 ) -> float:
-    timestamps = torch.arange(
-        window_logits.shape[1],
-        device=window_logits.device,
-        dtype=window_logits.dtype,
-    )
-    expected_times = (
-        torch.softmax(window_logits / SEQUENCE_PAIRWISE_TEMPERATURE, dim=1)
-        * timestamps[None, :, None]
-    ).sum(dim=1)
-    predicted = torch.stack(
-        [
-            expected_times[:, left] < expected_times[:, right]
-            for left, right in SEQUENCE_OPTION_PAIRS
-        ],
-        dim=1,
-    )
-    targets = torch.as_tensor(
+    pair_matrix = torch.as_tensor(
         SEQUENCE_PAIRWISE_TARGETS,
-        device=window_logits.device,
-        dtype=torch.bool,
-    )[target_indices]
-    return float((predicted == targets).float().mean().item())
+        device=permutation_scores.device,
+        dtype=permutation_scores.dtype,
+    )
+    pair_probabilities = torch.softmax(permutation_scores, dim=1) @ pair_matrix
+    pair_targets = pair_matrix[target_indices.to(permutation_scores.device)]
+    return float(((pair_probabilities > 0.5) == pair_targets.bool()).float().mean().item())
 
 
 def _initialize_sequence_from_single(
@@ -2630,7 +2609,7 @@ def _fit_sequence_category(
                 (validation_scores.argmax(dim=1) == target_indices_t[val_t]).float().mean().item()
             )
             pairwise_accuracy = _sequence_pairwise_accuracy(
-                validation_window_scores,
+                validation_scores,
                 target_indices_t[val_t],
             )
         if accuracy > best_accuracy:
@@ -2793,15 +2772,14 @@ def _shared_validation_report(
                 ).long().to(video.device)
                 if model.sequence_decoder == "ctc":
                     scores = sequence_ctc_permutation_scores(window_scores)
-                    pairwise = torch.as_tensor(SEQUENCE_PAIRWISE_TARGETS, device=video.device)
                     report[category] = {
                         "rows": int((features.categories == category).sum()),
                         "validation_rows": int(selected_np.sum()),
                         "validation_exact_accuracy": float(
                             (scores.argmax(1) == expected).float().mean()
                         ),
-                        "validation_pairwise_accuracy": float(
-                            (pairwise[scores.argmax(1)] == pairwise[expected]).float().mean()
+                        "validation_pairwise_accuracy": _sequence_pairwise_accuracy(
+                            scores, expected
                         ),
                         "decoder": "shared_query_decoder_ctc",
                         "training_objective": "gold_order_ctc_negative_log_likelihood",
@@ -2827,7 +2805,7 @@ def _shared_validation_report(
                     "validation_rows": int(selected_np.sum()),
                     "validation_exact_accuracy": exact,
                     "validation_pairwise_accuracy": _sequence_pairwise_accuracy(
-                        window_scores, expected
+                        permutation_scores, expected
                     ),
                     "decoder": "shared_query_decoder_drop_dtw",
                     "training_objective": "L_dtw + L_clust",
@@ -2926,6 +2904,20 @@ def _modality_dropout(
     return retained
 
 
+def compute_sequence_loss(
+    ctc_loss: torch.Tensor,
+    permutation_loss: torch.Tensor,
+    pairwise_loss: torch.Tensor,
+    pairwise_weight: float,
+) -> torch.Tensor:
+    """Fixed Sequence objective for the CTC025 permutation experiment."""
+    return (
+        SEQUENCE_CTC_LOSS_WEIGHT * ctc_loss
+        + SEQUENCE_PERMUTATION_LOSS_WEIGHT * permutation_loss
+        + pairwise_weight * pairwise_loss
+    )
+
+
 def _fit_shared_categories(
     features: FeatureSet,
     validation: np.ndarray,
@@ -2966,13 +2958,29 @@ def _fit_shared_categories(
     )
     if not np.isfinite(pairwise_weight) or pairwise_weight < 0:
         raise ValueError("Sequence pairwise loss weight must be finite and nonnegative")
+    if hyperparameters.get(
+        "sequence_ctc_loss_weight", SEQUENCE_CTC_LOSS_WEIGHT
+    ) != SEQUENCE_CTC_LOSS_WEIGHT:
+        raise ValueError("This experiment fixes the Sequence CTC loss weight at 0.25")
+    if hyperparameters.get(
+        "sequence_permutation_loss_weight", SEQUENCE_PERMUTATION_LOSS_WEIGHT
+    ) != SEQUENCE_PERMUTATION_LOSS_WEIGHT:
+        raise ValueError("This experiment fixes the Sequence permutation loss weight at 1.0")
     if sequence_decoder != "ctc" and pairwise_weight != 0:
         raise ValueError("The pairwise auxiliary experiment requires CTC")
+    sequence_provenance = {
+        "sequence_objective": SEQUENCE_OBJECTIVE,
+        "sequence_ctc_loss_weight": SEQUENCE_CTC_LOSS_WEIGHT,
+        "sequence_permutation_loss_weight": SEQUENCE_PERMUTATION_LOSS_WEIGHT,
+        "sequence_pairwise_loss_weight": float(pairwise_weight),
+    }
     if resume_state is not None:
         if resume_state["architecture"].get("architecture_version") != HEAD_FORMAT_VERSION:
             raise ValueError("Cannot resume an old checkpoint; Format-31 architecture is required")
         if resume_state.get("sequence_pairwise_loss_weight") != pairwise_weight:
             raise ValueError("Cannot resume with a different sequence pairwise loss weight")
+        if any(resume_state.get(key) != value for key, value in sequence_provenance.items()):
+            raise ValueError("Cannot resume checkpoint with a different Sequence objective")
     if (resume_state is not None
             and resume_state["architecture"].get("sequence_decoder", "drop_dtw")
             != sequence_decoder):
@@ -3195,14 +3203,31 @@ def _fit_shared_categories(
                     )
                     if sequence_decoder == "ctc":
                         ctc_loss = sequence_ctc_loss(window_scores, expected)
-                        pairwise_loss = sequence_pairwise_loss(window_scores, expected)
-                        loss = ctc_loss + pairwise_weight * pairwise_loss
+                        permutation_scores = sequence_ctc_permutation_scores(window_scores)
+                        permutation_loss = torch.nn.functional.cross_entropy(
+                            permutation_scores, expected
+                        )
+                        pairwise_loss = sequence_pairwise_loss(permutation_scores, expected)
+                        loss = compute_sequence_loss(
+                            ctc_loss, permutation_loss, pairwise_loss, pairwise_weight
+                        )
                         if training_statistics:
-                            for key, component in (("ctc_loss_sum", ctc_loss),
-                                                   ("pairwise_loss_sum", pairwise_loss)):
+                            for key, component in (
+                                ("ctc_loss_sum", ctc_loss),
+                                ("permutation_loss_sum", permutation_loss),
+                                ("pairwise_loss_sum", pairwise_loss),
+                            ):
                                 totals[key] = (
                                     totals.get(key, 0.0) + float(component.detach()) * len(batch)
                                 )
+                            totals["sequence_correct"] = totals.get(
+                                "sequence_correct", 0
+                            ) + int((permutation_scores.argmax(dim=1) == expected).sum())
+                            totals["pairwise_accuracy_sum"] = totals.get(
+                                "pairwise_accuracy_sum", 0.0
+                            ) + _sequence_pairwise_accuracy(
+                                permutation_scores.detach(), expected
+                            ) * len(batch)
                     else:
                         dtw_loss = _sequence_drop_dtw_loss(
                             window_scores,
@@ -3312,13 +3337,28 @@ def _fit_shared_categories(
                         multi_marginal_cardinality_weight=float(marginal_weight),
                     )
                 if category == "sequence" and sequence_decoder == "ctc":
+                    ctc_loss_mean = totals["ctc_loss_sum"] / totals["rows"]
+                    permutation_loss_mean = totals["permutation_loss_sum"] / totals["rows"]
+                    pairwise_loss_mean = totals["pairwise_loss_sum"] / totals["rows"]
                     training_totals[category].update(
-                        ctc_loss=totals["ctc_loss_sum"] / totals["rows"],
-                        pairwise_loss=totals["pairwise_loss_sum"] / totals["rows"],
-                        weighted_pairwise_loss=(
-                            pairwise_weight * totals["pairwise_loss_sum"] / totals["rows"]
+                        training_objective=SEQUENCE_OBJECTIVE,
+                        ctc_loss=ctc_loss_mean,
+                        sequence_ctc_loss_weight=SEQUENCE_CTC_LOSS_WEIGHT,
+                        weighted_ctc_loss=SEQUENCE_CTC_LOSS_WEIGHT * ctc_loss_mean,
+                        permutation_loss=permutation_loss_mean,
+                        sequence_permutation_loss_weight=SEQUENCE_PERMUTATION_LOSS_WEIGHT,
+                        weighted_permutation_loss=(
+                            SEQUENCE_PERMUTATION_LOSS_WEIGHT * permutation_loss_mean
                         ),
+                        pairwise_loss=pairwise_loss_mean,
+                        sequence_pairwise_loss_weight=float(pairwise_weight),
+                        weighted_pairwise_loss=pairwise_weight * pairwise_loss_mean,
                         total_sequence_loss=totals["loss_sum"] / totals["rows"],
+                        sequence_accuracy=totals["sequence_correct"] / totals["rows"],
+                        pairwise_order_accuracy=(
+                            totals["pairwise_accuracy_sum"] / totals["rows"]
+                        ),
+                        sequence_examples=totals["rows"],
                     )
 
         report = _shared_validation_report(
@@ -3335,10 +3375,7 @@ def _fit_shared_categories(
             vjepa_video=vjepa_video,
         )
         if "sequence" in report and sequence_decoder == "ctc":
-            report["sequence"].update(
-                training_objective="ctc_plus_expected_time_pairwise_bce",
-                sequence_pairwise_loss_weight=float(pairwise_weight),
-            )
+            report["sequence"].update(sequence_provenance)
         score = (-1.0, -1.0) if train_on_all_data else _aggregate_validation_accuracy(report)
         train_eval_report = None
         if training_statistics:
@@ -3347,10 +3384,7 @@ def _fit_shared_categories(
                 targets, hyperparameters, batch_size=batch_size, vjepa_video=vjepa_video,
             )
             if "sequence" in train_eval_report and sequence_decoder == "ctc":
-                train_eval_report["sequence"].update(
-                    training_objective="ctc_plus_expected_time_pairwise_bce",
-                    sequence_pairwise_loss_weight=float(pairwise_weight),
-                )
+                train_eval_report["sequence"].update(sequence_provenance)
         if train_on_all_data or score > best_score:
             best_score = score
             best_state = _capture_module_state(model)
@@ -3376,7 +3410,7 @@ def _fit_shared_categories(
                 ),
                 "rdrop_weight": rdrop_weight,
                 "multi_marginal_cardinality_weight": float(marginal_weight),
-                "sequence_pairwise_loss_weight": float(pairwise_weight),
+                **sequence_provenance,
                 "action_change": action_change_config,
                 "action_change_state": (
                     _capture_module_state(change_scorer) if change_scorer is not None else None
@@ -3421,7 +3455,7 @@ def _fit_shared_categories(
     saved = {
         "decoder": "shared_category_mist",
         "multi_marginal_cardinality_weight": float(marginal_weight),
-        "sequence_pairwise_loss_weight": float(pairwise_weight),
+        **sequence_provenance,
         "state_dict": best_state,
         "architecture": dict(model.config),
         "categories": list(training_indices),
